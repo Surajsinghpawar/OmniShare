@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { CameraFrameProcessor } from './camera-frame-processor';
 import {
@@ -7,13 +7,23 @@ import {
   requestContinuousAutofocus,
   triggerRefocus,
 } from './camera-focus';
+import {
+  MAX_TEXT_PREVIEW_BYTES,
+  generateReadablePassphrase,
+  isPreviewableText,
+  normalizeNoteFilename,
+  safeFilename,
+} from './optical-helpers';
 import { OpticalGridDensity } from './optical-frame';
 import { MAX_TRANSFER_SIZE } from './optical-protocol';
 import { ReceiverManager } from './receiver-manager';
 import { SenderFrameRate, TransmissionManager } from './transmission-manager';
+import { PendingTransferService } from '../shared/pending-transfer.service';
 
 export type FullscreenPatternSize = 'small' | 'medium' | 'large';
 export type FullscreenBackground = 'gray' | 'black' | 'light';
+export type OpticalViewMode = 'send' | 'receive' | 'split';
+export type SendInputKind = 'file' | 'note';
 
 @Component({
   selector: 'app-optical-share',
@@ -21,36 +31,161 @@ export type FullscreenBackground = 'gray' | 'black' | 'light';
   templateUrl: './optical-share.html',
   styleUrl: './optical-share.scss',
 })
-export class OpticalShare implements OnDestroy {
+export class OpticalShare implements OnInit, OnDestroy {
   @ViewChild('cameraVideo') private cameraVideo?: ElementRef<HTMLVideoElement>;
   @ViewChild('cameraStage') private cameraStage?: ElementRef<HTMLElement>;
   @ViewChild('transmitCanvas') private transmitCanvas?: ElementRef<HTMLCanvasElement>;
   @ViewChild('senderDisplay') private senderDisplay?: ElementRef<HTMLElement>;
 
+  readonly viewMode = signal<OpticalViewMode>('send');
+  readonly sendInputKind = signal<SendInputKind>('file');
   readonly selectedFile = signal<File | null>(null);
+  readonly noteFilename = signal('note.txt');
+  readonly noteText = signal('');
   readonly isDragging = signal(false);
+  readonly showHowItWorks = signal(false);
+  readonly showAdvancedOptions = signal(false);
+
   readonly cameraActive = signal(false);
   readonly cameraFocusHint = signal('');
   readonly cameraZoom = signal<number>(1);
   readonly previewZoomScale = signal<number>(1);
   readonly cameraExpanded = signal(false);
   readonly focusLocked = signal(false);
+
   readonly gridDensity = signal<OpticalGridDensity>('turbo');
   readonly fullscreenPatternSize = signal<FullscreenPatternSize>('small');
   readonly fullscreenBackground = signal<FullscreenBackground>('gray');
   readonly errorMessage = signal('');
+
   readonly senderPassphrase = signal('');
   readonly receiverPassphrase = signal('');
   readonly showSenderPassphrase = signal(false);
   readonly showReceiverPassphrase = signal(false);
+  readonly senderCodeCopied = signal(false);
+  readonly receivedTextCopied = signal(false);
+  readonly receivedTextPreview = signal<string | null>(null);
+  readonly lastLoadedResult = signal<Blob | null>(null);
+
   readonly sender = inject(TransmissionManager);
   readonly receiver = inject(ReceiverManager);
+
   readonly sending = computed(() => this.sender.status() === 'sending');
   readonly senderElapsedSeconds = computed(() => Math.floor(this.sender.elapsedMilliseconds() / 1000));
   readonly receiverElapsedSeconds = computed(() => Math.floor(this.receiver.elapsedMilliseconds() / 1000));
+  readonly canPasteClipboard = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText;
+
+  readonly noteByteLength = computed(() => new TextEncoder().encode(this.noteText()).length);
+  readonly hasSendPayload = computed(() =>
+    this.sendInputKind() === 'file' ? this.selectedFile() !== null : this.noteText().trim().length > 0,
+  );
+  readonly canPrepareSend = computed(() =>
+    this.hasSendPayload() && this.senderPassphrase().length >= 1,
+  );
+
+  readonly compressionSavingsPercent = computed(() => {
+    const manifest = this.sender.manifest();
+    if (!manifest || !manifest.compressed || manifest.originalSize <= 0) {
+      return null;
+    }
+    const saved = Math.round((1 - manifest.compressedSize / manifest.originalSize) * 100);
+    return saved > 0 ? saved : null;
+  });
+
+  readonly estimatedPassSeconds = computed(() => {
+    const manifest = this.sender.manifest();
+    if (!manifest) {
+      return null;
+    }
+    return Math.max(1, Math.ceil(manifest.sourcePacketCount / this.sender.frameRate()));
+  });
+
+  readonly activeFileSummary = computed(() => {
+    if (this.sendInputKind() === 'file') {
+      const file = this.selectedFile();
+      return file ? { name: file.name, size: file.size } : null;
+    }
+    const text = this.noteText();
+    if (!text.trim()) {
+      return null;
+    }
+    return {
+      name: normalizeNoteFilename(this.noteFilename()),
+      size: this.noteByteLength(),
+    };
+  });
 
   private cameraStream: MediaStream | null = null;
   private readonly cameraProcessor = inject(CameraFrameProcessor);
+  private readonly pendingTransfer = inject(PendingTransferService);
+  private copyFeedbackTimer: number | null = null;
+  private previewCopyTimer: number | null = null;
+
+  constructor() {
+    effect(() => {
+      if (this.receiver.status() === 'complete' && this.receiver.result()) {
+        void this.loadTextPreviewIfApplicable();
+      }
+    });
+  }
+
+  ngOnInit(): void {
+    const handoff = this.pendingTransfer.consume();
+    if (handoff) {
+      this.viewMode.set('send');
+      if (handoff.file) {
+        this.sendInputKind.set('file');
+        this.setFile(handoff.file);
+      } else if (handoff.noteText) {
+        this.sendInputKind.set('note');
+        this.noteFilename.set(handoff.noteFilename || 'note.txt');
+        this.noteText.set(handoff.noteText);
+      }
+      if (!this.senderPassphrase()) {
+        this.generatePassphrase();
+      }
+      return;
+    }
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const paramMode = params.get('mode');
+    if (paramMode === 'send' || paramMode === 'receive' || paramMode === 'split') {
+      this.viewMode.set(paramMode);
+      return;
+    }
+    const saved = window.localStorage.getItem('omnishare-optical-mode');
+    if (saved === 'send' || saved === 'receive' || saved === 'split') {
+      this.viewMode.set(saved);
+    }
+  }
+
+  setViewMode(mode: OpticalViewMode): void {
+    this.viewMode.set(mode);
+    this.errorMessage.set('');
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('omnishare-optical-mode', mode);
+    }
+  }
+
+  setSendInputKind(kind: SendInputKind): void {
+    if (this.sendInputKind() === kind) {
+      return;
+    }
+    this.sendInputKind.set(kind);
+    this.errorMessage.set('');
+    this.sender.clearPrepared();
+    this.exitFullscreenIfActive();
+  }
+
+  toggleHowItWorks(): void {
+    this.showHowItWorks.update(v => !v);
+  }
+
+  toggleAdvancedOptions(): void {
+    this.showAdvancedOptions.update(v => !v);
+  }
 
   onFileSelected(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;
@@ -75,17 +210,86 @@ export class OpticalShare implements OnDestroy {
     this.exitFullscreenIfActive();
   }
 
+  onNoteFilenameInput(event: Event): void {
+    this.noteFilename.set((event.target as HTMLInputElement).value);
+    if (this.sender.status() !== 'idle') {
+      this.sender.clearPrepared();
+    }
+  }
+
+  onNoteTextInput(event: Event): void {
+    this.noteText.set((event.target as HTMLTextAreaElement).value);
+    if (this.sender.status() !== 'idle') {
+      this.sender.clearPrepared();
+    }
+  }
+
+  clearNote(): void {
+    this.noteText.set('');
+    this.errorMessage.set('');
+    this.sender.clearPrepared();
+    this.exitFullscreenIfActive();
+  }
+
+  generatePassphrase(): void {
+    this.senderPassphrase.set(generateReadablePassphrase());
+    this.showSenderPassphrase.set(true);
+    this.senderCodeCopied.set(false);
+    if (this.sender.status() !== 'idle') {
+      this.sender.clearPrepared();
+    }
+  }
+
+  async copySenderPassphrase(): Promise<void> {
+    const code = this.senderPassphrase();
+    if (!code || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(code);
+      this.senderCodeCopied.set(true);
+      if (this.copyFeedbackTimer !== null) {
+        window.clearTimeout(this.copyFeedbackTimer);
+      }
+      this.copyFeedbackTimer = window.setTimeout(() => this.senderCodeCopied.set(false), 1800);
+    } catch {
+      // Clipboard write may be blocked in non-HTTPS contexts.
+    }
+  }
+
+  async pasteReceiverPassphrase(): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        this.receiverPassphrase.set(text.trim());
+      }
+    } catch {
+      this.errorMessage.set('Clipboard read was blocked by the browser. Type the passphrase manually.');
+    }
+  }
+
+  clearReceiverPassphrase(): void {
+    this.receiverPassphrase.set('');
+  }
+
   async prepareTransfer(): Promise<void> {
     this.errorMessage.set('');
-    const file = this.selectedFile();
+    const file = this.resolveSendFile();
     if (!file) {
-      this.errorMessage.set('Choose a file before preparing the transfer.');
+      this.errorMessage.set(
+        this.sendInputKind() === 'file'
+          ? 'Choose a file before preparing the transfer.'
+          : 'Enter some text before preparing the transfer.',
+      );
       return;
     }
     try {
       await this.sender.prepare(file, this.senderPassphrase(), this.gridDensity());
     } catch (error) {
-      this.errorMessage.set(error instanceof Error ? error.message : 'Unable to prepare this file.');
+      this.errorMessage.set(error instanceof Error ? error.message : 'Unable to prepare this transfer.');
     }
   }
 
@@ -117,6 +321,8 @@ export class OpticalShare implements OnDestroy {
 
   async startReceiver(): Promise<void> {
     this.errorMessage.set('');
+    this.receivedTextPreview.set(null);
+    this.lastLoadedResult.set(null);
     if (this.receiverPassphrase().length < 1) {
       this.errorMessage.set('Enter the sender’s passphrase.');
       return;
@@ -148,10 +354,10 @@ export class OpticalShare implements OnDestroy {
         try {
           const enabled = await requestContinuousAutofocus(videoTrack);
           this.cameraFocusHint.set(enabled
-            ? 'Continuous autofocus enabled. Keep markers sharp; use Focus or Lock AF manually if needed.'
-            : 'This camera does not expose continuous-focus controls. Move slightly closer or farther until the markers look sharp.');
+            ? 'Continuous autofocus enabled. Keep corners sharp; tap Focus or Lock AF if needed.'
+            : 'Camera lacks continuous-focus controls. Adjust distance until corners look crisp.');
         } catch {
-          this.cameraFocusHint.set('Continuous autofocus could not be enabled. Move slightly closer or farther until the markers look sharp.');
+          this.cameraFocusHint.set('Continuous autofocus could not be enabled. Adjust distance until corners look crisp.');
         }
       }
       const video = this.cameraVideo?.nativeElement;
@@ -164,9 +370,12 @@ export class OpticalShare implements OnDestroy {
         video,
         frame => {
           this.receiver.acceptFrame(frame);
-          if (this.receiver.status() === 'decrypting' ||
-              this.receiver.status() === 'complete' || this.receiver.status() === 'error') {
+          const status = this.receiver.status();
+          if (status === 'decrypting' || status === 'complete' || status === 'error') {
             this.stopCameraPreview(false);
+          }
+          if (status === 'complete') {
+            void this.loadTextPreviewIfApplicable();
           }
         },
         message => this.errorMessage.set(message),
@@ -278,6 +487,9 @@ export class OpticalShare implements OnDestroy {
 
   onSenderPassphraseInput(event: Event): void {
     this.senderPassphrase.set((event.target as HTMLInputElement).value);
+    if (this.sender.status() !== 'idle') {
+      this.sender.clearPrepared();
+    }
   }
 
   onReceiverPassphraseInput(event: Event): void {
@@ -299,14 +511,13 @@ export class OpticalShare implements OnDestroy {
     }
   }
 
-  onGridDensityChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement).value;
-    if (value !== 'standard' && value !== 'turbo') {
+  onGridDensityChange(density: OpticalGridDensity): void {
+    if (this.gridDensity() === density || this.sending()) {
       return;
     }
-    this.gridDensity.set(value);
+    this.gridDensity.set(density);
     const status = this.sender.status();
-    if ((status === 'ready' || status === 'stopped') && this.selectedFile() && this.senderPassphrase().length >= 1) {
+    if ((status === 'ready' || status === 'stopped') && this.canPrepareSend()) {
       void this.prepareTransfer();
     }
   }
@@ -339,23 +550,96 @@ export class OpticalShare implements OnDestroy {
     window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 
+  async copyReceivedText(): Promise<void> {
+    const text = this.receivedTextPreview();
+    if (!text || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      this.receivedTextCopied.set(true);
+      if (this.previewCopyTimer !== null) {
+        window.clearTimeout(this.previewCopyTimer);
+      }
+      this.previewCopyTimer = window.setTimeout(() => this.receivedTextCopied.set(false), 1800);
+    } catch {
+      // Ignore clipboard permission errors.
+    }
+  }
+
   resetReceiver(): void {
     this.stopCameraPreview(false);
     this.receiver.reset();
+    this.receivedTextPreview.set(null);
+    this.lastLoadedResult.set(null);
     this.errorMessage.set('');
   }
 
   ngOnDestroy(): void {
+    if (this.copyFeedbackTimer !== null) {
+      window.clearTimeout(this.copyFeedbackTimer);
+    }
+    if (this.previewCopyTimer !== null) {
+      window.clearTimeout(this.previewCopyTimer);
+    }
     this.stopCameraPreview();
     this.sender.dispose();
     this.receiver.reset();
   }
 
   formatBytes(bytes: number): string {
+    if (bytes < 1024) {
+      return `${bytes} B`;
+    }
     if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(0)} KB`;
+      return `${(bytes / 1024).toFixed(1)} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  formatDuration(seconds: number | null): string {
+    if (seconds === null || !Number.isFinite(seconds)) {
+      return 'Calculating…';
+    }
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = seconds % 60;
+    return minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`;
+  }
+
+  private resolveSendFile(): File | null {
+    if (this.sendInputKind() === 'file') {
+      return this.selectedFile();
+    }
+    const text = this.noteText();
+    if (!text.trim()) {
+      return null;
+    }
+    const filename = normalizeNoteFilename(this.noteFilename());
+    const file = new File([text], filename, { type: 'text/plain;charset=utf-8' });
+    if (file.size > MAX_TRANSFER_SIZE) {
+      this.errorMessage.set('This note is larger than the 100 MB limit.');
+      return null;
+    }
+    return file;
+  }
+
+  private async loadTextPreviewIfApplicable(): Promise<void> {
+    const file = this.receiver.result();
+    const manifest = this.receiver.manifest();
+    if (!file || !manifest || this.lastLoadedResult() === file) {
+      return;
+    }
+    this.lastLoadedResult.set(file);
+    if (file.size > MAX_TEXT_PREVIEW_BYTES || !isPreviewableText(manifest.filename, manifest.mimeType)) {
+      this.receivedTextPreview.set(null);
+      return;
+    }
+    try {
+      const text = await file.text();
+      this.receivedTextPreview.set(text);
+    } catch {
+      this.receivedTextPreview.set(null);
+    }
   }
 
   private setFile(file: File | null): void {
@@ -382,18 +666,4 @@ export class OpticalShare implements OnDestroy {
       });
     }
   }
-
-  formatDuration(seconds: number | null): string {
-    if (seconds === null || !Number.isFinite(seconds)) {
-      return 'Calculating…';
-    }
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = seconds % 60;
-    return minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`;
-  }
-}
-
-function safeFilename(filename: string): string {
-  const safe = filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
-  return safe && safe !== '.' && safe !== '..' ? safe : 'received-file';
 }

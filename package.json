@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "scripts": {
     "ng": "ng",
-    "start": "ng serve",
+    "start": "node server/dev.mjs",
+    "start:ng": "ng serve",
     "build": "ng build",
     "deploy": "ng deploy --base-href=/OmniShare/",
+    "relay": "node server/relay-server.mjs",
     "watch": "ng build --watch --configuration development",
     "test": "vitest run"
   },

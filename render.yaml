@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: omnishare-relay
+    runtime: node
+    plan: free
+    buildCommand: "node --version"
+    startCommand: "node server/relay-server.mjs"
+    healthCheckPath: /health
+    autoDeploy: true

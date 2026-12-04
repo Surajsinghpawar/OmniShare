@@ -1,0 +1,163 @@
+<div class="audio-page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">
+        <mat-icon>graphic_eq</mat-icon>
+        <span>SPEAKER-TO-MICROPHONE · ZERO PAIRING</span>
+      </div>
+      <h1>Acoustic / Text Drop</h1>
+      <p>Beam passwords, passphrases, links, or short snippets between nearby devices using sound waves with Reed-Solomon ECC.</p>
+    </div>
+
+    <div class="mode-switcher" role="tablist" aria-label="Acoustic transfer direction">
+      <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'send'" (click)="setRole('send')">
+        <mat-icon>volume_up</mat-icon> Transmit
+      </button>
+      <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'receive'" (click)="setRole('receive')">
+        <mat-icon>mic</mat-icon> Listen
+      </button>
+    </div>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="error-banner" role="alert">
+      <mat-icon>error_outline</mat-icon>
+      <span>{{ errorMessage() }}</span>
+    </div>
+  }
+
+  <div class="profile-strip" role="group" aria-label="Acoustic frequency profile">
+    @for (p of profiles; track p.id) {
+      <button
+        type="button"
+        class="profile-btn"
+        [class.active]="profileId() === p.id"
+        [disabled]="sending() || listening()"
+        (click)="setProfile(p.id)"
+      >
+        <mat-icon>{{ p.id === 'audible' ? 'music_note' : 'hearing' }}</mat-icon>
+        <span>{{ p.label }}</span>
+      </button>
+    }
+  </div>
+
+  @if (role() === 'send') {
+    <section class="transfer-card" aria-labelledby="audio-send-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon"><mat-icon>volume_up</mat-icon></span>
+          <div>
+            <h2 id="audio-send-heading">Transmit via Speaker</h2>
+            <p>Best for short passphrases, Wi-Fi keys, or URLs up to {{ maxBytes }} bytes.</p>
+          </div>
+        </div>
+        <button type="button" class="chip-btn" (click)="fillSampleCode()">
+          <mat-icon>auto_awesome</mat-icon> Generate code
+        </button>
+      </div>
+
+      <textarea
+        class="audio-textarea mono"
+        rows="4"
+        [value]="messageText()"
+        (input)="onMessageInput($event)"
+        placeholder="Type a passphrase, Wi-Fi password, token, or short text…"
+      ></textarea>
+
+      <div class="stats-row mono">
+        <span>{{ byteCount() }} / {{ maxBytes }} bytes</span>
+        <span>Est. playback: ~{{ estimatedSeconds() }}s</span>
+      </div>
+
+      @if (!sending()) {
+        <button type="button" class="primary-button" [disabled]="!canSend()" (click)="playAcoustic()">
+          <mat-icon>play_arrow</mat-icon>
+          <span>Play acoustic signal</span>
+        </button>
+      } @else {
+        <div class="status-pill"><mat-icon class="spin">graphic_eq</mat-icon> Transmitting tones over speaker…</div>
+        <div class="progress-track"><span [style.width.%]="sendProgress()"></span></div>
+        <button type="button" class="primary-button secondary-button" (click)="stopSending()">
+          <mat-icon>stop</mat-icon> Stop playback
+        </button>
+      }
+
+      <div class="card-footer">
+        <span><mat-icon>verified_user</mat-icon> CRC-32 + Reed-Solomon ECC</span>
+        <span><mat-icon>wifi_off</mat-icon> Works completely offline</span>
+      </div>
+    </section>
+  } @else {
+    <section class="transfer-card" aria-labelledby="audio-recv-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon receive"><mat-icon>mic</mat-icon></span>
+          <div>
+            <h2 id="audio-recv-heading">Listen via Microphone</h2>
+            <p>Match the sender’s frequency profile, then tap Listen.</p>
+          </div>
+        </div>
+      </div>
+
+      @if (!listening() && !receivedText()) {
+        <button type="button" class="primary-button" (click)="startListening()">
+          <mat-icon>mic</mat-icon>
+          <span>Start listening</span>
+        </button>
+      }
+
+      @if (listening()) {
+        <div class="spectrum-wrap">
+          <canvas #spectrumCanvas width="480" height="110" aria-label="Live microphone audio spectrum"></canvas>
+          <span class="listen-badge" [class.locked]="lockDetected()">
+            <span></span>
+            {{ lockDetected() ? 'PREAMBLE LOCKED · DECODING (' + bytesDecoded() + ' B)' : 'LISTENING FOR SYNC TONE…' }}
+          </span>
+        </div>
+        @if (listenHint()) {
+          <p class="field-hint">{{ listenHint() }}</p>
+        }
+        <button type="button" class="primary-button secondary-button" (click)="stopListening()">
+          <mat-icon>mic_off</mat-icon> Stop listening
+        </button>
+      }
+
+      @if (receivedText(); as text) {
+        <div class="complete-card" role="status">
+          <div class="complete-head">
+            <span class="verified-icon"><mat-icon>verified</mat-icon></span>
+            <div>
+              <strong>Acoustic message decoded &amp; verified</strong>
+              <span>CRC-32 + Reed-Solomon ECC passed</span>
+            </div>
+          </div>
+
+          <div class="text-preview-box">
+            <div class="text-preview-bar">
+              <span>Decoded text</span>
+              <button type="button" class="chip-btn" (click)="copyReceived()">
+                <mat-icon>{{ copied() ? 'check' : 'content_copy' }}</mat-icon>
+                <span>{{ copied() ? 'Copied' : 'Copy text' }}</span>
+              </button>
+            </div>
+            <pre>{{ text }}</pre>
+          </div>
+
+          <div class="complete-actions">
+            <button type="button" class="primary-button" (click)="downloadReceived()">
+              <mat-icon>download</mat-icon> Download .txt
+            </button>
+            <button type="button" class="primary-button secondary-button" (click)="startListening()">
+              <mat-icon>refresh</mat-icon> Listen again
+            </button>
+          </div>
+        </div>
+      }
+
+      <div class="card-footer">
+        <span><mat-icon>mic</mat-icon> Audio stays local</span>
+        <span><mat-icon>hearing</mat-icon> Select matching profile</span>
+      </div>
+    </section>
+  }
+</div>

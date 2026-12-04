@@ -1,0 +1,392 @@
+<div class="lan-page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">
+        <mat-icon>wifi_tethering</mat-icon>
+        <span>LOCAL WI-FI &amp; HOTSPOT · DIRECT PEER</span>
+      </div>
+      <h1>Local Wi-Fi Drop</h1>
+      <p>Pair nearby devices on the same router or hotspot using an optical pairing frame (or Room PIN), then transfer directly over Wi-Fi.</p>
+    </div>
+
+    <div class="hero-bar">
+      <div class="mode-switcher" role="tablist" aria-label="LAN drop direction">
+        <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'send'" (click)="setRole('send')">
+          <mat-icon>north_east</mat-icon> Broadcast
+        </button>
+        <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'receive'" (click)="setRole('receive')">
+          <mat-icon>south_west</mat-icon> Receive
+        </button>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" class="chip-btn" (click)="toggleStunAssist()" title="STUN assists when browsers hide local IPs behind .local mDNS">
+          <mat-icon>{{ useStunAssist() ? 'wifi' : 'wifi_off' }}</mat-icon>
+          <span>{{ useStunAssist() ? 'STUN Assist On' : 'Strict Offline LAN' }}</span>
+        </button>
+        <button type="button" class="chip-btn" (click)="toggleNetworkSettings()">
+          <mat-icon>settings_ethernet</mat-icon>
+          <span>{{ hasTurnConfigured() ? 'TURN Active' : 'TURN / Firewall' }}</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  @if (showNetworkSettings()) {
+    <section class="turn-panel" aria-label="Network and TURN relay settings">
+      <div class="step-head">
+        <strong>TURN Relay (for AP-isolated Wi-Fi or Windows/mobile firewalls)</strong>
+        @if (hasTurnConfigured()) {
+          <button type="button" class="chip-btn" (click)="clearTurnConfig()">Clear TURN</button>
+        }
+      </div>
+      <p class="turn-hint">On Windows laptops, set your Wi-Fi network profile from <strong>Public</strong> to <strong>Private</strong> so Defender allows direct LAN UDP. On mobile hotspots or office/campus Wi-Fi, router AP isolation blocks direct P2P unless you add a TURN relay or use Optical Share.</p>
+      <div class="turn-grid">
+        <input type="text" class="mini-input" [value]="turnConfig().urls" (input)="updateTurnField('urls', $event)" placeholder="turn:relay.example.com:3478" />
+        <input type="text" class="mini-input" [value]="turnConfig().username" (input)="updateTurnField('username', $event)" placeholder="Username" />
+        <input type="password" class="mini-input" [value]="turnConfig().credential" (input)="updateTurnField('credential', $event)" placeholder="Credential" />
+      </div>
+    </section>
+  }
+
+  @if (localError() || peer.errorMessage()) {
+    <div class="error-banner" role="alert">
+      <mat-icon>error_outline</mat-icon>
+      <div class="error-body">
+        <span>{{ localError() || peer.errorMessage() }}</span>
+        @if (peer.localCandidates() || peer.remoteCandidates()) {
+          <div class="ice-pills mono">
+            <span>Diag:</span>
+            @if (peer.localCandidates(); as lc) {
+              <span>Local: {{ lc.hostIps.length ? lc.hostIps.join(', ') : (lc.mdns ? 'mDNS only' : 'none') }} (STUN {{ lc.srflx }})</span>
+            }
+            @if (peer.remoteCandidates(); as rc) {
+              <span>Peer: {{ rc.hostIps.length ? rc.hostIps.join(', ') : (rc.mdns ? 'mDNS only' : 'none') }} (STUN {{ rc.srflx }})</span>
+            }
+            @if (peer.iceStatsSummary()) {
+              <span>{{ peer.iceStatsSummary() }}</span>
+            }
+          </div>
+        }
+        <div class="error-actions">
+          <button type="button" class="chip-btn" (click)="unlockLanIp()">
+            <mat-icon>lock_open</mat-icon> Unlock LAN IP
+          </button>
+          <button type="button" class="chip-btn" (click)="showNetworkSettings.set(true)">
+            <mat-icon>settings_ethernet</mat-icon> Configure TURN Relay
+          </button>
+          <button type="button" class="chip-btn" (click)="switchToOptical()">
+            <mat-icon>light_mode</mat-icon> Send via Optical Share (No Network)
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+
+  @if (role() === 'send') {
+    <section class="transfer-card" aria-labelledby="lan-send-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon"><mat-icon>wifi_tethering</mat-icon></span>
+          <div>
+            <h2 id="lan-send-heading">Broadcast over Local Wi-Fi</h2>
+            <p>Direct LAN transfer with optional STUN/TURN fallback.</p>
+          </div>
+        </div>
+      </div>
+
+      <label
+        class="drop-zone"
+        [class.dragging]="isDragging()"
+        (dragover)="$event.preventDefault(); isDragging.set(true)"
+        (dragleave)="isDragging.set(false)"
+        (drop)="onFilesDropped($event)"
+      >
+        <input type="file" multiple (change)="onFilesSelected($event)" aria-label="Choose files to drop over LAN" />
+        <span class="upload-badge"><mat-icon>folder_zip</mat-icon></span>
+        <strong>Drop files for LAN transfer</strong>
+        <span>or <span class="browse-link">browse device</span> · multi-file queue</span>
+      </label>
+
+      @if (selectedFiles().length > 0) {
+        <div class="file-list">
+          @for (file of selectedFiles(); track $index) {
+            <div class="file-row">
+              <mat-icon>description</mat-icon>
+              <span class="file-name">{{ file.name }}</span>
+              <span class="mono file-size">{{ formatBytes(file.size) }}</span>
+              <button type="button" class="icon-btn" aria-label="Remove file" (click)="removeFile($index)">
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+          }
+        </div>
+      }
+
+      <div class="pin-row">
+        <label for="lan-send-pin">Optional Room PIN (same-device tabs)</label>
+        <input
+          id="lan-send-pin"
+          type="text"
+          class="pin-input mono"
+          [value]="roomPin()"
+          (input)="onPinInput($event)"
+          placeholder="e.g. 4829"
+        />
+      </div>
+
+      @if (peer.status() === 'idle' || peer.status() === 'error') {
+        <button type="button" class="primary-button" [disabled]="selectedFiles().length === 0" (click)="startLanSender()">
+          <mat-icon>sensors</mat-icon>
+          <span>Start LAN broadcast ({{ formatBytes(totalSendBytes()) }})</span>
+        </button>
+      } @else {
+        @if (opticalFrameAvailable() && peer.status() === 'waiting-answer') {
+          <div class="optical-pair-box">
+            <div class="pair-head">
+              <strong>1. Scan this optical pairing frame on the receiver</strong>
+              <button type="button" class="chip-btn" (click)="copyToken('offer')">
+                <mat-icon>{{ copiedKind() === 'offer' ? 'check' : 'content_copy' }}</mat-icon>
+                <span>{{ copiedKind() === 'offer' ? 'Copied' : 'Copy code' }}</span>
+              </button>
+            </div>
+            <canvas #pairCanvas aria-label="Optical LAN pairing frame"></canvas>
+            @if (peer.localCandidates(); as ice) {
+              <div class="ice-pills mono">
+                <span>Candidates:</span>
+                <span>LAN IP: {{ ice.hostIp }} @if (ice.hostIps.length > 0) { ({{ ice.hostIps.join(', ') }}) }</span>
+                <span>mDNS: {{ ice.mdns }}</span>
+                <span>STUN: {{ ice.srflx }}</span>
+                <span>TURN: {{ ice.relay }}</span>
+              </div>
+              @if (ice.hostIp === 0) {
+                <div class="mdns-alert">
+                  <span>Browser hid your real LAN IP (<code>LAN IP: 0</code>). Unlock it for reliable same-Wi-Fi transfers:</span>
+                  <button type="button" class="chip-btn" (click)="unlockLanIp()">
+                    <mat-icon>lock_open</mat-icon> Unlock LAN IP
+                  </button>
+                </div>
+              }
+            }
+          </div>
+        } @else if (peer.offerCode() && peer.status() === 'waiting-answer') {
+          <div class="pair-fallback">
+            <div class="pair-head">
+              <strong>1. Copy LAN Offer code</strong>
+              <button type="button" class="chip-btn" (click)="copyToken('offer')">
+                <mat-icon>{{ copiedKind() === 'offer' ? 'check' : 'content_copy' }}</mat-icon>
+                <span>{{ copiedKind() === 'offer' ? 'Copied' : 'Copy' }}</span>
+              </button>
+            </div>
+            <textarea class="code-box mono" readonly rows="2" [value]="peer.offerCode()"></textarea>
+            @if (peer.localCandidates(); as ice) {
+              <div class="ice-pills mono">
+                <span>Candidates:</span>
+                <span>LAN IP: {{ ice.hostIp }} @if (ice.hostIps.length > 0) { ({{ ice.hostIps.join(', ') }}) }</span>
+                <span>mDNS: {{ ice.mdns }}</span>
+                <span>STUN: {{ ice.srflx }}</span>
+                <span>TURN: {{ ice.relay }}</span>
+              </div>
+              @if (ice.hostIp === 0) {
+                <div class="mdns-alert">
+                  <span>Browser hid your real LAN IP (<code>LAN IP: 0</code>). Unlock it for reliable same-Wi-Fi transfers:</span>
+                  <button type="button" class="chip-btn" (click)="unlockLanIp()">
+                    <mat-icon>lock_open</mat-icon> Unlock LAN IP
+                  </button>
+                </div>
+              }
+            }
+          </div>
+        }
+
+        @if (peer.status() === 'waiting-answer') {
+          <div class="answer-section">
+            <div class="pair-head">
+              <strong>2. Scan or paste receiver’s Answer</strong>
+              <div class="btn-row">
+                <button type="button" class="chip-btn" (click)="startScanner('answer')">
+                  <mat-icon>photo_camera</mat-icon> Scan Answer
+                </button>
+                @if (canPaste) {
+                  <button type="button" class="chip-btn" (click)="pasteManual()">
+                    <mat-icon>content_paste</mat-icon> Paste
+                  </button>
+                }
+              </div>
+            </div>
+            <textarea
+              class="code-box mono"
+              rows="2"
+              [value]="manualInput()"
+              (input)="onManualInput($event)"
+              placeholder="Paste receiver answer code or scan its optical frame"
+            ></textarea>
+            <button type="button" class="primary-button" [disabled]="!manualInput().trim()" (click)="acceptAnswerFromInput()">
+              <mat-icon>bolt</mat-icon> Connect &amp; send over Wi-Fi
+            </button>
+          </div>
+        }
+
+        @if (cameraTarget() === 'answer') {
+          <div class="scanner-box">
+            <video #scanVideo autoplay playsinline muted></video>
+            <button type="button" class="primary-button secondary-button" (click)="stopScanner()">Stop camera</button>
+          </div>
+        }
+
+        <div class="status-pill">
+          <mat-icon [class.spin]="peer.status() === 'gathering' || peer.status() === 'connecting' || peer.status() === 'transferring'">
+            {{ peer.status() === 'complete' ? 'check_circle' : 'sync' }}
+          </mat-icon>
+          <span>{{ peer.phase() }} @if (peer.status() === 'connecting') { ({{ peer.connectingSeconds() }}s) }</span>
+        </div>
+
+        @if (peer.status() === 'transferring' || peer.status() === 'complete') {
+          <div class="progress-track"><span [style.width.%]="peer.progress()"></span></div>
+          <div class="stats-row mono">
+            <span>{{ formatBytes(peer.bytesTransferred()) }} / {{ formatBytes(peer.totalBytes()) }}</span>
+            <span>{{ peer.speedMbps() ? peer.speedMbps() + ' Mbps' : '—' }}</span>
+          </div>
+        }
+
+        <button type="button" class="primary-button secondary-button" (click)="resetDrop()">
+          <mat-icon>refresh</mat-icon> New LAN drop
+        </button>
+      }
+    </section>
+  } @else {
+    <section class="transfer-card" aria-labelledby="lan-recv-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon receive"><mat-icon>south_west</mat-icon></span>
+          <div>
+            <h2 id="lan-recv-heading">Receive over Local Wi-Fi</h2>
+            <p>Scan the sender’s pairing frame or paste the LAN offer code.</p>
+          </div>
+        </div>
+      </div>
+
+      @if (peer.status() === 'idle' || peer.status() === 'error') {
+        <div class="pin-row">
+          <label for="lan-recv-pin">Optional Room PIN (same-device tabs)</label>
+          <div class="pin-join">
+            <input
+              id="lan-recv-pin"
+              type="text"
+              class="pin-input mono"
+              [value]="roomPin()"
+              (input)="onPinInput($event)"
+              placeholder="e.g. 4829"
+            />
+            <button type="button" class="chip-btn" (click)="joinPinRoom()">Listen</button>
+          </div>
+        </div>
+
+        <button type="button" class="primary-button" (click)="startScanner('offer')">
+          <mat-icon>photo_camera</mat-icon>
+          <span>Scan sender’s optical pairing frame</span>
+        </button>
+
+        @if (cameraTarget() === 'offer') {
+          <div class="scanner-box">
+            <video #scanVideo autoplay playsinline muted></video>
+            <button type="button" class="primary-button secondary-button" (click)="stopScanner()">Stop camera</button>
+          </div>
+        }
+
+        <div class="answer-section">
+          <div class="pair-head">
+            <strong>Or paste LAN Offer code</strong>
+            @if (canPaste) {
+              <button type="button" class="chip-btn" (click)="pasteManual()">
+                <mat-icon>content_paste</mat-icon> Paste
+              </button>
+            }
+          </div>
+          <textarea
+            class="code-box mono"
+            rows="2"
+            [value]="manualInput()"
+            (input)="onManualInput($event)"
+            placeholder="Paste osrtc1:... LAN offer code"
+          ></textarea>
+          <button type="button" class="primary-button secondary-button" [disabled]="!manualInput().trim()" (click)="joinLanSender()">
+            <mat-icon>link</mat-icon> Pair with pasted code
+          </button>
+        </div>
+      } @else {
+        @if (peer.status() === 'connecting' && peer.answerCode()) {
+          @if (opticalFrameAvailable()) {
+            <div class="optical-pair-box">
+              <div class="pair-head">
+                <strong>2. Show this Answer frame to the sender</strong>
+                <button type="button" class="chip-btn" (click)="copyToken('answer')">
+                  <mat-icon>{{ copiedKind() === 'answer' ? 'check' : 'content_copy' }}</mat-icon>
+                  <span>{{ copiedKind() === 'answer' ? 'Copied' : 'Copy code' }}</span>
+                </button>
+              </div>
+              <canvas #pairCanvas aria-label="Optical LAN answer frame"></canvas>
+              @if (peer.localCandidates(); as ice) {
+                <div class="ice-pills mono">
+                  <span>Candidates:</span>
+                  <span>LAN IP: {{ ice.hostIp }} @if (ice.hostIps.length > 0) { ({{ ice.hostIps.join(', ') }}) }</span>
+                  <span>mDNS: {{ ice.mdns }}</span>
+                  <span>STUN: {{ ice.srflx }}</span>
+                  <span>TURN: {{ ice.relay }}</span>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="pair-fallback">
+              <div class="pair-head">
+                <strong>2. Copy Answer back to sender</strong>
+                <button type="button" class="chip-btn" (click)="copyToken('answer')">
+                  <mat-icon>{{ copiedKind() === 'answer' ? 'check' : 'content_copy' }}</mat-icon>
+                  <span>{{ copiedKind() === 'answer' ? 'Copied' : 'Copy' }}</span>
+                </button>
+              </div>
+              <textarea class="code-box mono" readonly rows="2" [value]="peer.answerCode()"></textarea>
+            </div>
+          }
+        }
+
+        <div class="status-pill">
+          <mat-icon [class.spin]="peer.status() === 'gathering' || peer.status() === 'connecting' || peer.status() === 'transferring' || peer.status() === 'verifying'">
+            {{ peer.status() === 'complete' ? 'verified' : 'sync' }}
+          </mat-icon>
+          <span>{{ peer.phase() }} @if (peer.status() === 'connecting') { ({{ peer.connectingSeconds() }}s — pair within ~15s) }</span>
+        </div>
+
+        @if (peer.status() === 'transferring' || peer.status() === 'verifying' || peer.status() === 'complete') {
+          <div class="progress-track"><span [style.width.%]="peer.progress()"></span></div>
+          <div class="stats-row mono">
+            <span>{{ peer.currentFileName() }} · {{ formatBytes(peer.bytesTransferred()) }} / {{ formatBytes(peer.totalBytes()) }}</span>
+            <span>{{ peer.speedMbps() ? peer.speedMbps() + ' Mbps' : '—' }}</span>
+          </div>
+        }
+
+        @if (peer.status() === 'complete') {
+          <div class="complete-card">
+            <div class="complete-head">
+              <span class="verified-icon"><mat-icon>verified</mat-icon></span>
+              <div>
+                <strong>LAN transfer verified</strong>
+                <span>{{ peer.receivedFiles().length }} {{ peer.receivedFiles().length === 1 ? 'file' : 'files' }} received</span>
+              </div>
+            </div>
+            @for (file of peer.receivedFiles(); track $index) {
+              <button type="button" class="primary-button" (click)="downloadFile(file)">
+                <mat-icon>download</mat-icon>
+                <span>Download {{ file.name }} ({{ formatBytes(file.size) }})</span>
+              </button>
+            }
+          </div>
+        }
+
+        <button type="button" class="primary-button secondary-button" (click)="resetDrop()">
+          <mat-icon>refresh</mat-icon> Reset receiver
+        </button>
+      }
+    </section>
+  }
+</div>

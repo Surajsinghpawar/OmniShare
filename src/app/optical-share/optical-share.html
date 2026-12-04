@@ -1,108 +1,314 @@
-<div class="share-page">
-  <header class="page-header">
-    <div class="eyebrow"><mat-icon>offline_bolt</mat-icon> DEVICE-TO-DEVICE · NO NETWORK</div>
-    <h1>Optical Share</h1>
-    <p>Move files between nearby screens using light. No internet, cables, or accounts.</p>
+<div class="share-page" [class.split-mode]="viewMode() === 'split'">
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="eyebrow">
+        <mat-icon>light_mode</mat-icon>
+        <span>AIR-GAPPED OPTICAL TRANSFER · ZERO NETWORK</span>
+      </div>
+      <h1>Optical Share</h1>
+      <p>Beam encrypted files or quick notes between nearby screens using light — no Wi-Fi, cables, or accounts.</p>
+    </div>
+
+    <div class="hero-actions">
+      <div class="mode-switcher" role="tablist" aria-label="Transfer role">
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          [class.active]="viewMode() === 'send'"
+          [attr.aria-selected]="viewMode() === 'send'"
+          (click)="setViewMode('send')"
+        >
+          <mat-icon>north_east</mat-icon>
+          <span>Send</span>
+          @if (sending()) {
+            <span class="tab-pulse" aria-hidden="true"></span>
+          }
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          [class.active]="viewMode() === 'receive'"
+          [attr.aria-selected]="viewMode() === 'receive'"
+          (click)="setViewMode('receive')"
+        >
+          <mat-icon>south_west</mat-icon>
+          <span>Receive</span>
+          @if (cameraActive()) {
+            <span class="tab-pulse" aria-hidden="true"></span>
+          }
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab split-only"
+          [class.active]="viewMode() === 'split'"
+          [attr.aria-selected]="viewMode() === 'split'"
+          (click)="setViewMode('split')"
+        >
+          <mat-icon>view_column</mat-icon>
+          <span>Split View</span>
+        </button>
+      </div>
+
+      <button type="button" class="help-toggle" (click)="toggleHowItWorks()" [attr.aria-expanded]="showHowItWorks()">
+        <mat-icon>{{ showHowItWorks() ? 'expand_less' : 'help_outline' }}</mat-icon>
+        <span>{{ showHowItWorks() ? 'Hide guide' : 'How it works' }}</span>
+      </button>
+    </div>
   </header>
 
-  <div class="availability-note">
-    <mat-icon>info</mat-icon>
-    <span><strong>Keep both screens visible and steady.</strong> Match the passphrase on both devices. The receiver verifies the encrypted file before offering it for download.</span>
-  </div>
+  @if (showHowItWorks()) {
+    <section class="guide-strip" aria-label="How Optical Share works">
+      <div class="guide-step">
+        <span class="guide-num">1</span>
+        <div>
+          <strong>Prepare on Sender</strong>
+          <p>Drop a file or type a note, generate a shared code, and launch the fullscreen optical display.</p>
+        </div>
+      </div>
+      <div class="guide-step">
+        <span class="guide-num">2</span>
+        <div>
+          <strong>Scan on Receiver</strong>
+          <p>Switch the second device to <em>Receive</em>, enter the same code, and fit all 4 corner markers in frame.</p>
+        </div>
+      </div>
+      <div class="guide-step">
+        <span class="guide-num">3</span>
+        <div>
+          <strong>Fountain Recovery</strong>
+          <p>Frames repeat with fountain repair codes so missed frames recover automatically, then verify via SHA-256.</p>
+        </div>
+      </div>
+    </section>
+  }
 
   @if (errorMessage() || receiver.errorMessage()) {
-    <div class="error-note" role="alert">
+    <div class="error-banner" role="alert">
       <mat-icon>error_outline</mat-icon>
       <span>{{ errorMessage() || receiver.errorMessage() }}</span>
     </div>
   }
 
-  <div class="transfer-grid">
-    <section class="transfer-card send-card" aria-labelledby="send-heading">
-      <div class="card-heading">
-        <span class="step-number">01</span>
-        <span class="card-icon"><mat-icon>north_east</mat-icon></span>
-        <div>
-          <h2 id="send-heading">Send a file</h2>
-          <p>Choose a file to prepare for optical transfer.</p>
-        </div>
-      </div>
-
-      @if (selectedFile(); as file) {
-        <div class="file-selected">
-          <mat-icon>description</mat-icon>
-          <div class="file-details">
-            <strong>{{ file.name }}</strong>
-            <span>{{ formatBytes(file.size) }}</span>
+  <div class="transfer-workspace" [class.is-split]="viewMode() === 'split'">
+    <!-- SEND PANEL -->
+    <section
+      class="transfer-card send-card"
+      [class.panel-hidden]="viewMode() === 'receive'"
+      aria-labelledby="send-heading"
+    >
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon send"><mat-icon>north_east</mat-icon></span>
+          <div>
+            <h2 id="send-heading">Send via Screen</h2>
+            <p>Encrypt locally and display as high-speed optical frames.</p>
           </div>
-          <button type="button" class="icon-button" aria-label="Remove selected file" (click)="clearFile()">
-            <mat-icon>close</mat-icon>
+        </div>
+        <div class="source-switch" role="group" aria-label="Payload type">
+          <button type="button" [class.active]="sendInputKind() === 'file'" (click)="setSendInputKind('file')">
+            <mat-icon>attach_file</mat-icon> File
+          </button>
+          <button type="button" [class.active]="sendInputKind() === 'note'" (click)="setSendInputKind('note')">
+            <mat-icon>notes</mat-icon> Quick Note
           </button>
         </div>
+      </div>
+
+      @if (sendInputKind() === 'file') {
+        @if (selectedFile(); as file) {
+          <div class="file-chip">
+            <span class="file-chip-icon"><mat-icon>description</mat-icon></span>
+            <div class="file-chip-meta">
+              <strong>{{ file.name }}</strong>
+              <span>{{ formatBytes(file.size) }}</span>
+            </div>
+            <button type="button" class="icon-btn" aria-label="Remove selected file" (click)="clearFile()">
+              <mat-icon>close</mat-icon>
+            </button>
+          </div>
+        } @else {
+          <label
+            class="drop-zone"
+            [class.dragging]="isDragging()"
+            (dragover)="$event.preventDefault(); setDragging(true)"
+            (dragleave)="setDragging(false)"
+            (drop)="onFileDropped($event)"
+          >
+            <input type="file" (change)="onFileSelected($event)" aria-label="Choose a file to send" />
+            <span class="upload-badge"><mat-icon>upload_file</mat-icon></span>
+            <strong>Drop a file here</strong>
+            <span>or <span class="browse-link">browse device</span> · up to 100 MB</span>
+          </label>
+        }
       } @else {
-        <label class="drop-zone" [class.dragging]="isDragging()"
-          (dragover)="$event.preventDefault(); setDragging(true)"
-          (dragleave)="setDragging(false)"
-          (drop)="onFileDropped($event)">
-          <input type="file" (change)="onFileSelected($event)" aria-label="Choose a file to send">
-          <span class="upload-icon"><mat-icon>upload_file</mat-icon></span>
-          <strong>Drop a file here</strong>
-          <span>or <span class="browse-link">browse your device</span></span>
-          <small>Maximum file size: 100 MB</small>
-        </label>
+        <div class="note-composer">
+          <div class="note-top">
+            <label class="inline-label" for="note-filename">Filename</label>
+            <input
+              id="note-filename"
+              type="text"
+              class="mini-input"
+              [value]="noteFilename()"
+              (input)="onNoteFilenameInput($event)"
+              placeholder="note.txt"
+            />
+            @if (noteText().length > 0) {
+              <button type="button" class="text-btn" (click)="clearNote()">Clear</button>
+            }
+          </div>
+          <textarea
+            class="note-textarea"
+            rows="4"
+            [value]="noteText()"
+            (input)="onNoteTextInput($event)"
+            placeholder="Paste a Wi-Fi password, API key, link, or private note to transfer offline…"
+          ></textarea>
+          <div class="note-meta">
+            <span>Sent as an encrypted <code>.txt</code> file</span>
+            <span class="mono">{{ formatBytes(noteByteLength()) }}</span>
+          </div>
+        </div>
       }
 
-      <label class="field-label" for="send-passphrase">Shared passphrase</label>
-      <div class="input-wrap">
-        <input id="send-passphrase" class="passphrase-input" [type]="showSenderPassphrase() ? 'text' : 'password'"
-          autocomplete="new-password" minlength="1" [value]="senderPassphrase()"
-          (input)="onSenderPassphraseInput($event)" placeholder="Enter a shared passphrase">
-        <button type="button" class="icon-button toggle-passphrase"
-          [attr.aria-label]="showSenderPassphrase() ? 'Hide passphrase' : 'Show passphrase'"
-          (click)="toggleSenderPassphraseVisibility()">
-          <mat-icon>{{ showSenderPassphrase() ? 'visibility_off' : 'visibility' }}</mat-icon>
-        </button>
-      </div>
-      <p class="field-hint">Use the same passphrase on the receiving device. It is never stored.</p>
+      <div class="field-block">
+        <div class="field-header">
+          <label class="field-label" for="send-passphrase">Shared passphrase</label>
+          <div class="passphrase-tools">
+            <button type="button" class="chip-btn" (click)="generatePassphrase()" title="Generate an easy-to-type code">
+              <mat-icon>auto_awesome</mat-icon>
+              <span>Generate code</span>
+            </button>
+            @if (senderPassphrase().length > 0) {
+              <button type="button" class="chip-btn" (click)="copySenderPassphrase()" title="Copy passphrase">
+                <mat-icon>{{ senderCodeCopied() ? 'check' : 'content_copy' }}</mat-icon>
+                <span>{{ senderCodeCopied() ? 'Copied' : 'Copy' }}</span>
+              </button>
+            }
+          </div>
+        </div>
 
-      <div class="send-options">
-        <label class="option-field">
-          <span>Frame density</span>
-          <select aria-label="Optical frame density" [disabled]="sending()" (change)="onGridDensityChange($event)">
-            <option value="turbo" [selected]="gridDensity() === 'turbo'">Turbo B/W (1.28 KB/frame)</option>
-            <option value="standard" [selected]="gridDensity() === 'standard'">Standard B/W (832 B/frame)</option>
-          </select>
-        </label>
-        <label class="option-field">
-          <span>Display rate</span>
-          <select aria-label="Optical display frame rate" (change)="onFrameRateChange($event)">
-            <option value="12" [selected]="sender.frameRate() === 12">12 fps (Mobile Sync)</option>
-            <option value="15" [selected]="sender.frameRate() === 15">15 fps (Steady)</option>
-            <option value="20" [selected]="sender.frameRate() === 20">20 fps (Balanced · 60Hz)</option>
-            <option value="24" [selected]="sender.frameRate() === 24">24 fps (Fast)</option>
-            <option value="30" [selected]="sender.frameRate() === 30">30 fps (Max)</option>
-          </select>
-        </label>
+        <div class="input-wrap">
+          <input
+            id="send-passphrase"
+            class="passphrase-input"
+            [class.mono]="showSenderPassphrase()"
+            [type]="showSenderPassphrase() ? 'text' : 'password'"
+            autocomplete="new-password"
+            minlength="1"
+            [value]="senderPassphrase()"
+            (input)="onSenderPassphraseInput($event)"
+            placeholder="Type or generate a shared code"
+          />
+          <button
+            type="button"
+            class="icon-btn input-eye"
+            [attr.aria-label]="showSenderPassphrase() ? 'Hide passphrase' : 'Show passphrase'"
+            (click)="toggleSenderPassphraseVisibility()"
+          >
+            <mat-icon>{{ showSenderPassphrase() ? 'visibility_off' : 'visibility' }}</mat-icon>
+          </button>
+        </div>
+        <p class="field-hint">Enter this same code on the receiving device. Nothing is stored or uploaded.</p>
       </div>
+
+      <button type="button" class="tuning-toggle" (click)="toggleAdvancedOptions()" [attr.aria-expanded]="showAdvancedOptions()">
+        <span class="tuning-summary">
+          <mat-icon>tune</mat-icon>
+          <span>Optical tuning: <strong>{{ gridDensity() === 'turbo' ? 'Turbo' : 'Standard' }}</strong> · <strong>{{ sender.frameRate() }} fps</strong></span>
+        </span>
+        <mat-icon>{{ showAdvancedOptions() ? 'expand_less' : 'expand_more' }}</mat-icon>
+      </button>
+
+      @if (showAdvancedOptions()) {
+        <div class="tuning-panel">
+          <div class="density-group" role="group" aria-label="Optical frame density">
+            <button
+              type="button"
+              class="density-card"
+              [class.active]="gridDensity() === 'turbo'"
+              [disabled]="sending()"
+              (click)="onGridDensityChange('turbo')"
+            >
+              <strong>Turbo B/W</strong>
+              <span>1.28 KB/frame · Faster on crisp screens</span>
+            </button>
+            <button
+              type="button"
+              class="density-card"
+              [class.active]="gridDensity() === 'standard'"
+              [disabled]="sending()"
+              (click)="onGridDensityChange('standard')"
+            >
+              <strong>Standard B/W</strong>
+              <span>832 B/frame · Easier camera lock</span>
+            </button>
+          </div>
+          <label class="fps-row">
+            <span>Display frame rate</span>
+            <select aria-label="Optical display frame rate" (change)="onFrameRateChange($event)">
+              <option value="12" [selected]="sender.frameRate() === 12">12 fps (Mobile Sync)</option>
+              <option value="15" [selected]="sender.frameRate() === 15">15 fps (Steady)</option>
+              <option value="20" [selected]="sender.frameRate() === 20">20 fps (Balanced · 60Hz)</option>
+              <option value="24" [selected]="sender.frameRate() === 24">24 fps (Fast · Default)</option>
+              <option value="30" [selected]="sender.frameRate() === 30">30 fps (Max)</option>
+            </select>
+          </label>
+        </div>
+      }
 
       @if (sender.status() === 'idle' || sender.status() === 'error') {
-        <button type="button" class="primary-button" [disabled]="!selectedFile() || senderPassphrase().length < 1"
-          (click)="prepareTransfer()">
-          <mat-icon>lock</mat-icon> Prepare encrypted transfer
+        <button type="button" class="primary-button" [disabled]="!canPrepareSend()" (click)="prepareTransfer()">
+          <mat-icon>lock</mat-icon>
+          <span>Prepare encrypted transfer</span>
         </button>
       } @else if (sender.status() === 'preparing') {
-        <div class="status-line"><mat-icon class="spin">sync</mat-icon> {{ sender.phase() }}</div>
+        <div class="status-pill"><mat-icon class="spin">sync</mat-icon> {{ sender.phase() }}</div>
       } @else if (sender.status() === 'ready' || sender.status() === 'stopped' || sender.status() === 'sending') {
-        <div #senderDisplay class="sender-display" [class.fullscreen-display]="sending()"
+        @if (sender.manifest(); as manifest) {
+          <div class="preflight-grid">
+            <div class="stat-tile">
+              <span class="stat-label">Payload</span>
+              <strong class="mono">
+                {{ formatBytes(manifest.compressedSize) }}
+                @if (compressionSavingsPercent(); as saved) {
+                  <em>-{{ saved }}%</em>
+                }
+              </strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Packets</span>
+              <strong class="mono">{{ manifest.sourcePacketCount }}</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Est. pass</span>
+              <strong class="mono">~{{ formatDuration(estimatedPassSeconds()) }}</strong>
+            </div>
+          </div>
+        }
+
+        <div
+          #senderDisplay
+          class="sender-display"
+          [class.fullscreen-display]="sending()"
           [attr.data-fullscreen-size]="fullscreenPatternSize()"
-          [attr.data-fullscreen-bg]="fullscreenBackground()">
+          [attr.data-fullscreen-bg]="fullscreenBackground()"
+        >
           <canvas #transmitCanvas aria-label="Animated optical transfer frame"></canvas>
           @if (!sending()) {
-            <div class="display-placeholder"><mat-icon>light_mode</mat-icon><span>Optical frame preview</span></div>
+            <div class="display-placeholder">
+              <mat-icon>qr_code_2</mat-icon>
+              <span>Ready — launch display to broadcast</span>
+            </div>
           }
           @if (sending()) {
             <div class="display-stop">
-              <span>Align camera · {{ sender.actualFps() ?? sender.frameRate() }} fps · {{ formatDuration(senderElapsedSeconds()) }} elapsed</span>
+              <span class="hud-status">
+                <span class="hud-dot"></span>
+                {{ sender.sourcePacketsSent() }} / {{ sender.manifest()?.sourcePacketCount }} pkts · {{ sender.actualFps() ?? sender.frameRate() }} fps · {{ formatDuration(senderElapsedSeconds()) }}
+              </span>
               <div class="display-controls">
                 <select class="fullscreen-fps" aria-label="Fullscreen background" (change)="onFullscreenBackgroundChange($event)">
                   <option value="gray" [selected]="fullscreenBackground() === 'gray'">Bg: Gray</option>
@@ -121,62 +327,119 @@
                   <option value="24" [selected]="sender.frameRate() === 24">24 fps</option>
                   <option value="30" [selected]="sender.frameRate() === 30">30 fps</option>
                 </select>
-                <button type="button" class="primary-button secondary-button" (click)="stopTransmission()">
-                  <mat-icon>stop</mat-icon> Stop sending
+                <button type="button" class="hud-stop-btn" (click)="stopTransmission()">
+                  <mat-icon>stop</mat-icon> Stop
                 </button>
               </div>
             </div>
           }
         </div>
-        @if (sender.status() !== 'sending') {
+
+        @if (!sending()) {
           <button type="button" class="primary-button" (click)="startTransmission()">
-            <mat-icon>play_arrow</mat-icon> Start optical display
+            <mat-icon>fullscreen</mat-icon>
+            <span>Start fullscreen optical display</span>
           </button>
         }
+
         <div class="progress-track"><span [style.width.%]="sender.progress() * 100"></span></div>
-        <div class="stats-row">
-          <span>{{ sender.sourcePacketsSent() }} / {{ sender.manifest()?.sourcePacketCount }} source packets</span>
-          <span>{{ sender.framesSent() }} frames @if (sender.actualFps(); as fps) { ({{ fps }} fps) } · {{ formatDuration(senderElapsedSeconds()) }} elapsed · @if (sender.progress() >= 1) { fountain repair active } @else { {{ formatDuration(sender.estimatedSecondsRemaining()) }} remaining }</span>
+        <div class="stats-row mono">
+          <span>{{ sender.sourcePacketsSent() }} / {{ sender.manifest()?.sourcePacketCount }} source pkts</span>
+          <span>
+            {{ sender.framesSent() }} frames
+            @if (sender.actualFps(); as fps) { ({{ fps }} fps) }
+            · {{ formatDuration(senderElapsedSeconds()) }}
+            · @if (sender.progress() >= 1) { fountain repair active } @else { {{ formatDuration(sender.estimatedSecondsRemaining()) }} left }
+          </span>
         </div>
       }
 
       <div class="card-footer">
-        <span><mat-icon>lock</mat-icon> AES-256-GCM encrypted</span>
-        <span><mat-icon>memory</mat-icon> Processed locally</span>
+        <span><mat-icon>lock</mat-icon> AES-256-GCM + Zstd</span>
+        <span><mat-icon>memory</mat-icon> Processed in local worker</span>
       </div>
     </section>
 
-    <section class="transfer-card receive-card" aria-labelledby="receive-heading">
-      <div class="card-heading">
-        <span class="step-number">02</span>
-        <span class="card-icon"><mat-icon>south_west</mat-icon></span>
-        <div>
-          <h2 id="receive-heading">Receive a file</h2>
-          <p>Scan the sender’s animated optical frames.</p>
+    <!-- RECEIVE PANEL -->
+    <section
+      class="transfer-card receive-card"
+      [class.panel-hidden]="viewMode() === 'send'"
+      aria-labelledby="receive-heading"
+    >
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon receive"><mat-icon>south_west</mat-icon></span>
+          <div>
+            <h2 id="receive-heading">Receive via Camera</h2>
+            <p>Point your camera at the sender’s screen to reconstruct & verify.</p>
+          </div>
         </div>
       </div>
 
-      <label class="field-label" for="receive-passphrase">Shared passphrase</label>
-      <div class="input-wrap">
-        <input id="receive-passphrase" class="passphrase-input" [type]="showReceiverPassphrase() ? 'text' : 'password'"
-          autocomplete="current-password" minlength="1" [value]="receiverPassphrase()"
-          (input)="onReceiverPassphraseInput($event)" placeholder="Enter the sender’s passphrase">
-        <button type="button" class="icon-button toggle-passphrase"
-          [attr.aria-label]="showReceiverPassphrase() ? 'Hide passphrase' : 'Show passphrase'"
-          (click)="toggleReceiverPassphraseVisibility()">
-          <mat-icon>{{ showReceiverPassphrase() ? 'visibility_off' : 'visibility' }}</mat-icon>
-        </button>
+      <div class="field-block">
+        <div class="field-header">
+          <label class="field-label" for="receive-passphrase">Sender’s passphrase</label>
+          <div class="passphrase-tools">
+            @if (canPasteClipboard) {
+              <button type="button" class="chip-btn" (click)="pasteReceiverPassphrase()" title="Paste code from clipboard">
+                <mat-icon>content_paste</mat-icon>
+                <span>Paste</span>
+              </button>
+            }
+            @if (receiverPassphrase().length > 0) {
+              <button type="button" class="chip-btn" (click)="clearReceiverPassphrase()" title="Clear passphrase">
+                <mat-icon>close</mat-icon>
+                <span>Clear</span>
+              </button>
+            }
+          </div>
+        </div>
+        <div class="input-wrap">
+          <input
+            id="receive-passphrase"
+            class="passphrase-input"
+            [class.mono]="showReceiverPassphrase()"
+            [type]="showReceiverPassphrase() ? 'text' : 'password'"
+            autocomplete="current-password"
+            minlength="1"
+            [value]="receiverPassphrase()"
+            (input)="onReceiverPassphraseInput($event)"
+            placeholder="Enter the sender’s shared code"
+          />
+          <button
+            type="button"
+            class="icon-btn input-eye"
+            [attr.aria-label]="showReceiverPassphrase() ? 'Hide passphrase' : 'Show passphrase'"
+            (click)="toggleReceiverPassphraseVisibility()"
+          >
+            <mat-icon>{{ showReceiverPassphrase() ? 'visibility_off' : 'visibility' }}</mat-icon>
+          </button>
+        </div>
       </div>
+
+      @if (!cameraActive() && receiver.status() !== 'complete' && receiver.status() !== 'receiving' && receiver.status() !== 'decrypting') {
+        <button type="button" class="primary-button" [disabled]="receiverPassphrase().length < 1" (click)="startReceiver()">
+          <mat-icon>photo_camera</mat-icon>
+          <span>Open camera &amp; start scanning</span>
+        </button>
+      }
 
       <div #cameraStage class="camera-preview" [class.camera-active]="cameraActive()" [class.camera-expanded]="cameraExpanded()">
         <div class="camera-viewport">
-          <video #cameraVideo autoplay playsinline muted [hidden]="!cameraActive()"
+          <video
+            #cameraVideo
+            autoplay
+            playsinline
+            muted
+            [hidden]="!cameraActive()"
             [style.transform]="'scale(' + previewZoomScale() + ')'"
-            (click)="cameraActive() && refocusCamera()"></video>
+            (click)="cameraActive() && refocusCamera()"
+          ></video>
           @if (!cameraActive()) {
             <div class="camera-placeholder">
-              <mat-icon>photo_camera</mat-icon>
-              <span>Camera preview appears here</span>
+              <mat-icon>center_focus_weak</mat-icon>
+              <span>Camera viewfinder appears here</span>
+              <small>Hold ~25–35 cm away and fit all 4 corner markers</small>
             </div>
           }
           @if (cameraActive()) {
@@ -188,7 +451,7 @@
             </div>
             <span class="camera-badge" [class.locked]="receiver.framesReceived() > 0">
               <span></span>
-              {{ receiver.framesReceived() > 0 ? 'LOCKED · READING' : 'FIT 4:3 FRAME INSIDE CORNERS' }}
+              {{ receiver.framesReceived() > 0 ? 'LOCKED · READING' : 'ALIGN 4 CORNERS INSIDE FRAME' }}
             </span>
           }
         </div>
@@ -205,86 +468,131 @@
               <button type="button" class="cam-ctrl-btn" (click)="refocusCamera()" title="Tap to refocus">
                 <mat-icon>center_focus_strong</mat-icon> Focus
               </button>
-              <button type="button" class="cam-ctrl-btn" [class.active]="focusLocked()" (click)="toggleFocusLock()"
-                title="Lock or unlock camera focus">
-                <mat-icon>{{ focusLocked() ? 'lock' : 'lock_open' }}</mat-icon> {{ focusLocked() ? 'Locked' : 'Lock AF' }}
+              <button
+                type="button"
+                class="cam-ctrl-btn"
+                [class.active]="focusLocked()"
+                (click)="toggleFocusLock()"
+                title="Lock or unlock camera focus"
+              >
+                <mat-icon>{{ focusLocked() ? 'lock' : 'lock_open' }}</mat-icon>
+                {{ focusLocked() ? 'Locked' : 'Lock AF' }}
               </button>
-              <button type="button" class="cam-ctrl-btn" (click)="toggleCameraExpanded()" title="Expand or collapse camera view" aria-label="Expand or collapse camera view">
+              <button
+                type="button"
+                class="cam-ctrl-btn"
+                (click)="toggleCameraExpanded()"
+                title="Expand or collapse camera view"
+                aria-label="Expand or collapse camera view"
+              >
                 <mat-icon>{{ cameraExpanded() ? 'fullscreen_exit' : 'fullscreen' }}</mat-icon>
               </button>
             </div>
           </div>
         }
       </div>
+
       @if (cameraActive() && cameraFocusHint()) {
         <p class="field-hint">{{ cameraFocusHint() }}</p>
       }
 
       @if (receiver.status() === 'complete') {
-        <div class="success-note" role="status">
-          <mat-icon>verified</mat-icon>
-          <span>{{ receiver.phase() }} (completed in {{ formatDuration(receiverElapsedSeconds()) }})</span>
+        <div class="complete-card" role="status">
+          <div class="complete-head">
+            <span class="verified-icon"><mat-icon>verified</mat-icon></span>
+            <div>
+              <strong>Transfer verified &amp; decrypted</strong>
+              <span>{{ receiver.manifest()?.filename }} · {{ formatBytes(receiver.result()?.size ?? 0) }} · {{ formatDuration(receiverElapsedSeconds()) }}</span>
+            </div>
+          </div>
+
+          @if (receivedTextPreview(); as textPreview) {
+            <div class="text-preview-box">
+              <div class="text-preview-bar">
+                <span>Text preview</span>
+                <button type="button" class="chip-btn" (click)="copyReceivedText()">
+                  <mat-icon>{{ receivedTextCopied() ? 'check' : 'content_copy' }}</mat-icon>
+                  <span>{{ receivedTextCopied() ? 'Copied' : 'Copy text' }}</span>
+                </button>
+              </div>
+              <pre>{{ textPreview }}</pre>
+            </div>
+          }
+
+          <div class="complete-actions">
+            <button type="button" class="primary-button" (click)="downloadReceivedFile()">
+              <mat-icon>download</mat-icon>
+              <span>Download {{ receiver.manifest()?.filename }}</span>
+            </button>
+            <button type="button" class="primary-button secondary-button" (click)="resetReceiver()">
+              <mat-icon>refresh</mat-icon>
+              <span>Receive another</span>
+            </button>
+          </div>
         </div>
-        <button type="button" class="primary-button" (click)="downloadReceivedFile()">
-          <mat-icon>download</mat-icon> Download {{ receiver.manifest()?.filename }}
-        </button>
-        <button type="button" class="primary-button secondary-button" (click)="resetReceiver()">
-          <mat-icon>refresh</mat-icon> Receive another file
-        </button>
       } @else if (receiver.status() === 'receiving' || receiver.status() === 'decrypting') {
-        <div class="status-line"><mat-icon class="spin">sync</mat-icon> {{ receiver.phase() }}</div>
+        <div class="status-pill"><mat-icon class="spin">sync</mat-icon> {{ receiver.phase() }}</div>
         @if (receiver.status() === 'receiving') {
+          <div class="progress-header">
+            <span class="progress-pct mono">{{ receiver.recoveryPercent().toFixed(0) }}%</span>
+            <span class="mono">{{ receiver.recoveredPackets() }} / {{ receiver.manifest()?.sourcePacketCount }} packets</span>
+          </div>
           <div class="progress-track"><span [style.width.%]="receiver.recoveryPercent()"></span></div>
-          <div class="stats-row">
-            <span>{{ receiver.recoveredPackets() }} / {{ receiver.manifest()?.sourcePacketCount }} recovered</span>
-            <span>{{ receiver.packetsReceived() }} packets accepted · {{ receiver.invalidPackets() }} rejected</span>
-            <span>{{ receiver.framesScanned() }} camera frames @if (receiver.scanFps(); as sfps) { ({{ sfps }} fps) } · {{ receiver.framesReceived() }} optical frames @if (receiver.throughputKbps(); as kbps) { ({{ kbps }} KB/s) }</span>
+          <div class="telemetry-grid">
+            <div class="stat-tile">
+              <span class="stat-label">Speed</span>
+              <strong class="mono">{{ receiver.throughputKbps() ? receiver.throughputKbps() + ' KB/s' : '—' }}</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Scan rate</span>
+              <strong class="mono">{{ receiver.scanFps() ? receiver.scanFps() + ' fps' : '—' }}</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Remaining</span>
+              <strong class="mono">{{ formatDuration(receiver.estimatedSecondsRemaining()) }}</strong>
+            </div>
           </div>
           @if (receiver.missingRanges().length > 0) {
             <div class="missing-note">
-              Missing source packets:
+              <span>Missing:</span>
               @for (range of receiver.missingRanges().slice(0, 4); track range[0]) {
-                <span>{{ range[0] }}–{{ range[1] }}</span>
+                <span class="mono">{{ range[0] }}–{{ range[1] }}</span>
               }
               @if (receiver.missingRanges().length > 4) { <span>…</span> }
             </div>
           }
-          <p class="field-hint">Elapsed: {{ formatDuration(receiverElapsedSeconds()) }} · Estimated remaining: {{ formatDuration(receiver.estimatedSecondsRemaining()) }}</p>
-        } @else {
-          <p class="field-hint">Elapsed: {{ formatDuration(receiverElapsedSeconds()) }}</p>
         }
         <button type="button" class="primary-button secondary-button" (click)="stopCameraPreview()">
-          <mat-icon>videocam_off</mat-icon> Stop scanning
+          <mat-icon>videocam_off</mat-icon>
+          <span>Stop scanning</span>
         </button>
       } @else if (cameraActive()) {
-        <div class="status-line"><mat-icon>center_focus_strong</mat-icon> {{ receiver.phase() }}</div>
-        <div class="stats-row">
-          <span>{{ receiver.framesScanned() }} camera frames checked</span>
-          <span>{{ receiver.framesReceived() }} optical frames detected · {{ formatDuration(receiverElapsedSeconds()) }} elapsed</span>
-          <span>{{ receiver.validPacketsReceived() }} valid packets · {{ receiver.invalidPackets() }} rejected</span>
+        <div class="status-pill"><mat-icon>center_focus_strong</mat-icon> {{ receiver.phase() }}</div>
+        <div class="stats-row mono">
+          <span>{{ receiver.framesScanned() }} scanned · {{ receiver.framesReceived() }} locked</span>
+          <span>{{ receiver.validPacketsReceived() }} valid · {{ receiver.invalidPackets() }} rejected · {{ formatDuration(receiverElapsedSeconds()) }}</span>
         </div>
         @if (receiver.framesScanned() > 60 && receiver.framesReceived() / receiver.framesScanned() < 0.2) {
-          <p class="field-hint">Only a few frames are being read. Move closer until the full pattern fills most of the preview; keep all four corners visible, hold steady, and avoid glare.</p>
+          <div class="tip-banner">
+            <mat-icon>tips_and_updates</mat-icon>
+            <span>Low lock rate — move closer so the 4:3 frame fills the guide, avoid screen glare, or try <strong>Standard B/W</strong> on the sender.</span>
+          </div>
         }
         <button type="button" class="primary-button secondary-button" (click)="stopCameraPreview()">
-          <mat-icon>videocam_off</mat-icon> Stop scanning
-        </button>
-      } @else {
-        <button type="button" class="primary-button" [disabled]="receiverPassphrase().length < 1"
-          (click)="startReceiver()">
-          <mat-icon>photo_camera</mat-icon> Start scanning
+          <mat-icon>videocam_off</mat-icon>
+          <span>Stop scanning</span>
         </button>
       }
 
       <div class="card-footer">
-        <span><mat-icon>camera_alt</mat-icon> Camera permission required</span>
-        <span><mat-icon>stay_current_portrait</mat-icon> Keep sender in view</span>
+        <span><mat-icon>camera_alt</mat-icon> Camera stays local</span>
+        <span><mat-icon>verified_user</mat-icon> SHA-256 verified</span>
       </div>
     </section>
   </div>
 
   <footer class="privacy-footer">
     <mat-icon>shield</mat-icon>
-    <p><strong>On-device transfer.</strong> Compression, encryption, and reconstruction run in local browser workers. Camera access requires HTTPS or localhost. Optical transfer speed depends on screen size, camera focus, exposure, and device motion.</p>
+    <p><strong>Zero-cloud transfer.</strong> Compression, encryption, and fountain reconstruction run locally in browser Web Workers. Camera access requires HTTPS or localhost.</p>
   </footer>
 </div>

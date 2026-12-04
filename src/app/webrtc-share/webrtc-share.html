@@ -1,0 +1,494 @@
+<div class="rtc-page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">
+        <mat-icon>swap_horiz</mat-icon>
+        <span>6-DIGIT ROOM · P2P + E2E ENCRYPTED MEMORY RELAY</span>
+      </div>
+      <h1>P2P Direct Share</h1>
+      <p>Share files with a 6-digit code like SendFiles.in — streams directly over WebRTC P2P, or auto-relays end-to-end encrypted chunks in memory if blocked by firewalls.</p>
+    </div>
+
+    <div class="hero-bar">
+      <div class="mode-switcher" role="tablist" aria-label="Transfer direction">
+        <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'send'" (click)="setRole('send')">
+          <mat-icon>north_east</mat-icon> Send
+        </button>
+        <button type="button" role="tab" class="mode-tab" [class.active]="role() === 'receive'" (click)="setRole('receive')">
+          <mat-icon>south_west</mat-icon> Receive
+        </button>
+      </div>
+
+      <div class="btn-row">
+        <div class="source-switch" role="group" aria-label="Pairing mode">
+          <button type="button" [class.active]="pairingMode() === 'room'" (click)="setPairingMode('room')">
+            <mat-icon>dialpad</mat-icon> 6-Digit Room
+          </button>
+          <button type="button" [class.active]="pairingMode() === 'manual'" (click)="setPairingMode('manual')">
+            <mat-icon>code</mat-icon> Serverless Code
+          </button>
+        </div>
+        <button type="button" class="chip-btn" (click)="toggleNetworkSettings()">
+          <mat-icon>settings_ethernet</mat-icon>
+          <span>Server / TURN</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  @if (showNetworkSettings()) {
+    <section class="turn-panel" aria-label="Relay server and TURN settings">
+      <div class="step-head">
+        <strong>Signaling &amp; Memory Relay Server (for 6-Digit Room)</strong>
+        <button type="button" class="chip-btn" (click)="resetRelayUrl()">Reset default</button>
+      </div>
+      <p class="turn-hint">Run <code>npm run relay</code> on your host (or deploy <code>server/relay-server.mjs</code> behind WSS/HTTPS). Point both devices to the same <code>ws://</code> or <code>wss://</code> endpoint:</p>
+      <input type="text" class="mini-input" [value]="relayUrl()" (input)="updateRelayUrl($event)" placeholder="ws://localhost:8787/ws or wss://your-relay.example.com/ws" />
+
+      <div class="step-head" style="margin-top: 12px;">
+        <strong>Optional STUN / TURN (WebRTC ICE)</strong>
+        <div class="btn-row">
+          <button type="button" class="chip-btn" (click)="toggleStun()">
+            <mat-icon>{{ useStun() ? 'public' : 'lan' }}</mat-icon>
+            <span>{{ useStun() ? 'STUN On' : 'LAN Only' }}</span>
+          </button>
+          @if (hasTurnConfigured()) {
+            <button type="button" class="chip-btn" (click)="clearTurnConfig()">Clear TURN</button>
+          }
+        </div>
+      </div>
+      <div class="turn-grid">
+        <input type="text" class="mini-input" [value]="turnConfig().urls" (input)="updateTurnField('urls', $event)" placeholder="turn:relay.example.com:3478" />
+        <input type="text" class="mini-input" [value]="turnConfig().username" (input)="updateTurnField('username', $event)" placeholder="Username" />
+        <input type="password" class="mini-input" [value]="turnConfig().credential" (input)="updateTurnField('credential', $event)" placeholder="Credential" />
+      </div>
+    </section>
+  }
+
+  @if (localError() || (pairingMode() === 'room' ? liveRoom.errorMessage() : peer.errorMessage())) {
+    <div class="error-banner" role="alert">
+      <mat-icon>error_outline</mat-icon>
+      <div class="error-body">
+        <span>{{ localError() || (pairingMode() === 'room' ? liveRoom.errorMessage() : peer.errorMessage()) }}</span>
+        @if (pairingMode() === 'manual' && (peer.localCandidates() || peer.remoteCandidates())) {
+          <div class="ice-pills mono">
+            <span>Diag:</span>
+            @if (peer.localCandidates(); as lc) {
+              <span>Local: {{ lc.hostIps.length ? lc.hostIps.join(', ') : (lc.mdns ? 'mDNS only' : 'none') }} (STUN {{ lc.srflx }})</span>
+            }
+            @if (peer.remoteCandidates(); as rc) {
+              <span>Peer: {{ rc.hostIps.length ? rc.hostIps.join(', ') : (rc.mdns ? 'mDNS only' : 'none') }} (STUN {{ rc.srflx }})</span>
+            }
+            @if (peer.iceStatsSummary()) {
+              <span>{{ peer.iceStatsSummary() }}</span>
+            }
+          </div>
+        }
+        <div class="error-actions">
+          <button type="button" class="chip-btn" (click)="showNetworkSettings.set(true)">
+            <mat-icon>settings_ethernet</mat-icon> Server / TURN Settings
+          </button>
+          @if (pairingMode() === 'manual') {
+            <button type="button" class="chip-btn" (click)="unlockLanIp()">
+              <mat-icon>lock_open</mat-icon> Unlock LAN IP
+            </button>
+          }
+          <button type="button" class="chip-btn" (click)="switchToOptical()">
+            <mat-icon>light_mode</mat-icon> Send via Optical Share (No Network)
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+
+  @if (role() === 'send') {
+    <section class="transfer-card" aria-labelledby="rtc-send-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon"><mat-icon>north_east</mat-icon></span>
+          <div>
+            <h2 id="rtc-send-heading">{{ pairingMode() === 'room' ? 'Send with 6-Digit Code' : 'Send with Serverless Code' }}</h2>
+            <p>{{ pairingMode() === 'room' ? 'Tries direct P2P first, then auto-switches to AES-256-GCM memory relay if blocked.' : 'No signaling server needed — exchange Offer &amp; Answer codes manually.' }}</p>
+          </div>
+        </div>
+        <div class="source-switch" role="group" aria-label="Payload type">
+          <button type="button" [class.active]="sendInputKind() === 'file'" (click)="setSendInputKind('file')">
+            <mat-icon>attach_file</mat-icon> Files
+          </button>
+          <button type="button" [class.active]="sendInputKind() === 'note'" (click)="setSendInputKind('note')">
+            <mat-icon>notes</mat-icon> Note
+          </button>
+        </div>
+      </div>
+
+      @if (sendInputKind() === 'file') {
+        <label
+          class="drop-zone"
+          [class.dragging]="isDragging()"
+          (dragover)="$event.preventDefault(); isDragging.set(true)"
+          (dragleave)="isDragging.set(false)"
+          (drop)="onFilesDropped($event)"
+        >
+          <input type="file" multiple (change)="onFilesSelected($event)" aria-label="Choose files to send" />
+          <span class="upload-badge"><mat-icon>cloud_upload</mat-icon></span>
+          <strong>Drop files here</strong>
+          <span>or <span class="browse-link">browse device</span> · multi-file supported</span>
+        </label>
+
+        @if (selectedFiles().length > 0) {
+          <div class="file-list">
+            @for (file of selectedFiles(); track $index) {
+              <div class="file-row">
+                <mat-icon>description</mat-icon>
+                <span class="file-name">{{ file.name }}</span>
+                <span class="mono file-size">{{ formatBytes(file.size) }}</span>
+                <button type="button" class="icon-btn" aria-label="Remove file" (click)="removeFile($index)">
+                  <mat-icon>close</mat-icon>
+                </button>
+              </div>
+            }
+          </div>
+        }
+      } @else {
+        <div class="note-box">
+          <input type="text" class="mini-input" [value]="noteFilename()" (input)="onNoteFilenameInput($event)" placeholder="note.txt" />
+          <textarea
+            class="note-textarea"
+            rows="4"
+            [value]="noteText()"
+            (input)="onNoteTextInput($event)"
+            placeholder="Paste text, config, or links to send…"
+          ></textarea>
+        </div>
+      }
+
+      @if (pairingMode() === 'room') {
+        @if (liveRoom.status() === 'idle' || liveRoom.status() === 'error') {
+          <button type="button" class="primary-button" [disabled]="!hasSendPayload()" (click)="startLiveRoom()">
+            <mat-icon>dialpad</mat-icon>
+            <span>Generate 6-digit code ({{ formatBytes(totalSendBytes()) }})</span>
+          </button>
+        } @else {
+          @if (liveRoom.roomCode()) {
+            <div class="room-code-card">
+              <span class="room-label">6-DIGIT RECEIVE CODE</span>
+              <strong class="room-digits mono">{{ formatRoomDigits(liveRoom.roomCode()) }}</strong>
+              <div class="btn-row">
+                <button type="button" class="chip-btn" (click)="copyValue('room')">
+                  <mat-icon>{{ copiedFlag() === 'room' ? 'check' : 'content_copy' }}</mat-icon>
+                  <span>{{ copiedFlag() === 'room' ? 'Copied' : 'Copy code' }}</span>
+                </button>
+                <button type="button" class="chip-btn" (click)="copyValue('link')">
+                  <mat-icon>{{ copiedFlag() === 'link' ? 'check' : 'link' }}</mat-icon>
+                  <span>{{ copiedFlag() === 'link' ? 'Link copied' : 'Copy link' }}</span>
+                </button>
+              </div>
+            </div>
+          }
+
+          <div class="status-pill">
+            <mat-icon [class.spin]="liveRoom.status() === 'connecting-server' || liveRoom.status() === 'negotiating' || liveRoom.status() === 'transferring'">
+              {{ liveRoom.status() === 'complete' ? 'check_circle' : 'sync' }}
+            </mat-icon>
+            <span>{{ liveRoom.phase() }}</span>
+            @if (liveRoom.transport() !== 'none') {
+              <span class="transport-badge">{{ liveRoom.transport() === 'p2p' ? 'Direct P2P' : 'E2E Relay' }}</span>
+            }
+          </div>
+
+          @if (liveRoom.status() === 'transferring' || liveRoom.status() === 'complete') {
+            <div class="progress-track"><span [style.width.%]="liveRoom.progress()"></span></div>
+            <div class="stats-row mono">
+              <span>{{ formatBytes(liveRoom.bytesTransferred()) }} / {{ formatBytes(liveRoom.totalBytes()) }}</span>
+              <span>{{ liveRoom.speedMbps() ? liveRoom.speedMbps() + ' Mbps' : '—' }}</span>
+            </div>
+          }
+
+          <button type="button" class="primary-button secondary-button" (click)="resetSession()">
+            <mat-icon>refresh</mat-icon> New transfer
+          </button>
+        }
+      } @else {
+        @if (peer.status() === 'idle' || peer.status() === 'error') {
+          <button type="button" class="primary-button" [disabled]="!hasSendPayload()" (click)="createOffer()">
+            <mat-icon>bolt</mat-icon>
+            <span>Create pairing offer ({{ formatBytes(totalSendBytes()) }})</span>
+          </button>
+        } @else if (peer.status() === 'gathering') {
+          <div class="status-pill"><mat-icon class="spin">sync</mat-icon> {{ peer.phase() }}</div>
+        } @else {
+          @if (peer.offerCode()) {
+            <div class="handshake-step">
+              <div class="step-head">
+                <strong>1. Share this Offer with the receiver</strong>
+                <div class="btn-row">
+                  <button type="button" class="chip-btn" (click)="copyValue('link')">
+                    <mat-icon>{{ copiedFlag() === 'link' ? 'check' : 'link' }}</mat-icon>
+                    <span>{{ copiedFlag() === 'link' ? 'Link copied' : 'Copy link' }}</span>
+                  </button>
+                  <button type="button" class="chip-btn" (click)="copyValue('offer')">
+                    <mat-icon>{{ copiedFlag() === 'offer' ? 'check' : 'content_copy' }}</mat-icon>
+                    <span>{{ copiedFlag() === 'offer' ? 'Copied' : 'Copy code' }}</span>
+                  </button>
+                </div>
+              </div>
+              <textarea class="code-box mono" readonly rows="2" [value]="peer.offerCode()"></textarea>
+              @if (peer.localCandidates(); as ice) {
+                <div class="ice-pills mono">
+                  <span>Local candidates:</span>
+                  <span>LAN IP: {{ ice.hostIp }} @if (ice.hostIps.length > 0) { ({{ ice.hostIps.join(', ') }}) }</span>
+                  <span>mDNS: {{ ice.mdns }}</span>
+                  <span>STUN: {{ ice.srflx }}</span>
+                  <span>TURN: {{ ice.relay }}</span>
+                </div>
+                @if (ice.hostIp === 0) {
+                  <div class="mdns-alert">
+                    <span>Browser hid your real LAN IP (<code>LAN IP: 0</code>). Unlock it for direct same-Wi-Fi transfers:</span>
+                    <button type="button" class="chip-btn" (click)="unlockLanIp()">
+                      <mat-icon>lock_open</mat-icon> Unlock LAN IP
+                    </button>
+                  </div>
+                }
+              }
+            </div>
+
+            @if (peer.status() === 'waiting-answer') {
+              <div class="handshake-step">
+                <div class="step-head">
+                  <strong>2. Paste the receiver’s Answer code</strong>
+                  @if (canPaste) {
+                    <button type="button" class="chip-btn" (click)="pasteInto('answer')">
+                      <mat-icon>content_paste</mat-icon> Paste
+                    </button>
+                  }
+                </div>
+                <textarea class="code-box mono" rows="2" [value]="answerInput()" (input)="onAnswerInput($event)" placeholder="Paste osrtc1:... answer code here"></textarea>
+                <button type="button" class="primary-button" [disabled]="!answerInput().trim()" (click)="connectWithAnswer()">
+                  <mat-icon>link</mat-icon> Connect &amp; start transfer
+                </button>
+              </div>
+            }
+          }
+
+          <div class="status-pill">
+            <mat-icon [class.spin]="peer.status() === 'connecting' || peer.status() === 'transferring'">
+              {{ peer.status() === 'complete' ? 'check_circle' : 'sync' }}
+            </mat-icon>
+            <span>{{ peer.phase() }} @if (peer.status() === 'connecting') { ({{ peer.connectingSeconds() }}s) }</span>
+          </div>
+
+          @if (peer.status() === 'transferring' || peer.status() === 'complete') {
+            <div class="progress-track"><span [style.width.%]="peer.progress()"></span></div>
+            <div class="stats-row mono">
+              <span>{{ formatBytes(peer.bytesTransferred()) }} / {{ formatBytes(peer.totalBytes()) }}</span>
+              <span>{{ peer.speedMbps() ? peer.speedMbps() + ' Mbps' : '—' }}</span>
+            </div>
+          }
+
+          <button type="button" class="primary-button secondary-button" (click)="resetSession()">
+            <mat-icon>refresh</mat-icon> New transfer
+          </button>
+        }
+      }
+
+      <div class="card-footer">
+        <span><mat-icon>lock</mat-icon> {{ pairingMode() === 'room' ? 'DTLS P2P + ECDH AES-256-GCM Relay' : 'DTLS-encrypted WebRTC' }}</span>
+        <span><mat-icon>verified_user</mat-icon> SHA-256 checked</span>
+      </div>
+    </section>
+  } @else {
+    <section class="transfer-card" aria-labelledby="rtc-recv-heading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-icon receive"><mat-icon>south_west</mat-icon></span>
+          <div>
+            <h2 id="rtc-recv-heading">{{ pairingMode() === 'room' ? 'Receive with 6-Digit Code' : 'Receive with Serverless Code' }}</h2>
+            <p>{{ pairingMode() === 'room' ? 'Enter the sender’s 6-digit code — connects automatically.' : 'Paste the sender’s Offer code, then send back your Answer immediately.' }}</p>
+          </div>
+        </div>
+      </div>
+
+      @if (pairingMode() === 'room') {
+        @if (liveRoom.status() === 'idle' || liveRoom.status() === 'error') {
+          <div class="room-join-box">
+            <label for="room-code-input">Enter 6-digit code</label>
+            <input
+              id="room-code-input"
+              type="text"
+              inputmode="numeric"
+              maxlength="6"
+              class="room-input mono"
+              [value]="roomCodeInput()"
+              (input)="onRoomCodeInput($event)"
+              placeholder="000000"
+            />
+            <button type="button" class="primary-button" [disabled]="roomCodeInput().length !== 6" (click)="joinLiveRoom()">
+              <mat-icon>download</mat-icon> Connect &amp; receive
+            </button>
+          </div>
+        } @else {
+          <div class="status-pill">
+            <mat-icon [class.spin]="liveRoom.status() === 'connecting-server' || liveRoom.status() === 'negotiating' || liveRoom.status() === 'transferring' || liveRoom.status() === 'verifying'">
+              {{ liveRoom.status() === 'complete' ? 'verified' : 'sync' }}
+            </mat-icon>
+            <span>{{ liveRoom.phase() }}</span>
+            @if (liveRoom.transport() !== 'none') {
+              <span class="transport-badge">{{ liveRoom.transport() === 'p2p' ? 'Direct P2P' : 'E2E Relay' }}</span>
+            }
+          </div>
+
+          @if (liveRoom.status() === 'transferring' || liveRoom.status() === 'verifying' || liveRoom.status() === 'complete') {
+            <div class="progress-track"><span [style.width.%]="liveRoom.progress()"></span></div>
+            <div class="stats-row mono">
+              <span>{{ liveRoom.currentFileName() }} · {{ formatBytes(liveRoom.bytesTransferred()) }} / {{ formatBytes(liveRoom.totalBytes()) }}</span>
+              <span>{{ liveRoom.speedMbps() ? liveRoom.speedMbps() + ' Mbps' : '—' }}</span>
+            </div>
+          }
+
+          @if (liveRoom.status() === 'complete') {
+            <div class="complete-card">
+              <div class="complete-head">
+                <span class="verified-icon"><mat-icon>verified</mat-icon></span>
+                <div>
+                  <strong>SHA-256 verified</strong>
+                  <span>{{ liveRoom.receivedFiles().length }} {{ liveRoom.receivedFiles().length === 1 ? 'file' : 'files' }} ready</span>
+                </div>
+              </div>
+
+              @if (receivedTextPreview(); as textPreview) {
+                <div class="text-preview-box">
+                  <div class="text-preview-bar">
+                    <span>Text preview</span>
+                    <button type="button" class="chip-btn" (click)="copyValue('text')">
+                      <mat-icon>{{ copiedFlag() === 'text' ? 'check' : 'content_copy' }}</mat-icon>
+                      <span>{{ copiedFlag() === 'text' ? 'Copied' : 'Copy text' }}</span>
+                    </button>
+                  </div>
+                  <pre>{{ textPreview }}</pre>
+                </div>
+              }
+
+              <div class="received-list">
+                @for (file of liveRoom.receivedFiles(); track $index) {
+                  <button type="button" class="primary-button" (click)="downloadFile(file)">
+                    <mat-icon>download</mat-icon>
+                    <span>Download {{ file.name }} ({{ formatBytes(file.size) }})</span>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+
+          <button type="button" class="primary-button secondary-button" (click)="resetSession()">
+            <mat-icon>refresh</mat-icon> Reset receiver
+          </button>
+        }
+      } @else {
+        @if (peer.status() === 'idle' || peer.status() === 'error') {
+          <div class="handshake-step">
+            <div class="step-head">
+              <strong>1. Paste sender’s Offer code</strong>
+              @if (canPaste) {
+                <button type="button" class="chip-btn" (click)="pasteInto('offer')">
+                  <mat-icon>content_paste</mat-icon> Paste
+                </button>
+              }
+            </div>
+            <textarea class="code-box mono" rows="3" [value]="offerInput()" (input)="onOfferInput($event)" placeholder="Paste osrtc1:... offer code here"></textarea>
+            <button type="button" class="primary-button" [disabled]="!offerInput().trim()" (click)="generateAnswer()">
+              <mat-icon>qr_code</mat-icon> Generate Answer code
+            </button>
+          </div>
+        } @else {
+          @if (peer.answerCode() && peer.status() === 'connecting') {
+            <div class="handshake-step">
+              <div class="step-head">
+                <strong>2. Send this Answer back to the sender</strong>
+                <button type="button" class="chip-btn" (click)="copyValue('answer')">
+                  <mat-icon>{{ copiedFlag() === 'answer' ? 'check' : 'content_copy' }}</mat-icon>
+                  <span>{{ copiedFlag() === 'answer' ? 'Copied' : 'Copy Answer' }}</span>
+                </button>
+              </div>
+              <textarea class="code-box mono" readonly rows="2" [value]="peer.answerCode()"></textarea>
+              @if (peer.localCandidates(); as ice) {
+                <div class="ice-pills mono">
+                  <span>Local candidates:</span>
+                  <span>LAN IP: {{ ice.hostIp }} @if (ice.hostIps.length > 0) { ({{ ice.hostIps.join(', ') }}) }</span>
+                  <span>mDNS: {{ ice.mdns }}</span>
+                  <span>STUN: {{ ice.srflx }}</span>
+                  <span>TURN: {{ ice.relay }}</span>
+                </div>
+                @if (ice.hostIp === 0) {
+                  <div class="mdns-alert">
+                    <span>Browser hid your real LAN IP (<code>LAN IP: 0</code>). Unlock it for direct same-Wi-Fi transfers:</span>
+                    <button type="button" class="chip-btn" (click)="unlockLanIp()">
+                      <mat-icon>lock_open</mat-icon> Unlock LAN IP
+                    </button>
+                  </div>
+                }
+              }
+            </div>
+          }
+
+          <div class="status-pill">
+            <mat-icon [class.spin]="peer.status() === 'gathering' || peer.status() === 'connecting' || peer.status() === 'transferring' || peer.status() === 'verifying'">
+              {{ peer.status() === 'complete' ? 'verified' : 'sync' }}
+            </mat-icon>
+            <span>{{ peer.phase() }} @if (peer.status() === 'connecting') { ({{ peer.connectingSeconds() }}s — pair within ~15s) }</span>
+          </div>
+
+          @if (peer.status() === 'transferring' || peer.status() === 'verifying' || peer.status() === 'complete') {
+            <div class="progress-track"><span [style.width.%]="peer.progress()"></span></div>
+            <div class="stats-row mono">
+              <span>{{ peer.currentFileName() }} · {{ formatBytes(peer.bytesTransferred()) }} / {{ formatBytes(peer.totalBytes()) }}</span>
+              <span>{{ peer.speedMbps() ? peer.speedMbps() + ' Mbps' : '—' }}</span>
+            </div>
+          }
+
+          @if (peer.status() === 'complete') {
+            <div class="complete-card">
+              <div class="complete-head">
+                <span class="verified-icon"><mat-icon>verified</mat-icon></span>
+                <div>
+                  <strong>SHA-256 verified</strong>
+                  <span>{{ peer.receivedFiles().length }} {{ peer.receivedFiles().length === 1 ? 'file' : 'files' }} ready</span>
+                </div>
+              </div>
+
+              @if (receivedTextPreview(); as textPreview) {
+                <div class="text-preview-box">
+                  <div class="text-preview-bar">
+                    <span>Text preview</span>
+                    <button type="button" class="chip-btn" (click)="copyValue('text')">
+                      <mat-icon>{{ copiedFlag() === 'text' ? 'check' : 'content_copy' }}</mat-icon>
+                      <span>{{ copiedFlag() === 'text' ? 'Copied' : 'Copy text' }}</span>
+                    </button>
+                  </div>
+                  <pre>{{ textPreview }}</pre>
+                </div>
+              }
+
+              <div class="received-list">
+                @for (file of peer.receivedFiles(); track $index) {
+                  <button type="button" class="primary-button" (click)="downloadFile(file)">
+                    <mat-icon>download</mat-icon>
+                    <span>Download {{ file.name }} ({{ formatBytes(file.size) }})</span>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+
+          <button type="button" class="primary-button secondary-button" (click)="resetSession()">
+            <mat-icon>refresh</mat-icon> Reset receiver
+          </button>
+        }
+      }
+
+      <div class="card-footer">
+        <span><mat-icon>lock</mat-icon> End-to-end encrypted</span>
+        <span><mat-icon>verified_user</mat-icon> Zero disk storage</span>
+      </div>
+    </section>
+  }
+</div>
