@@ -1,0 +1,71 @@
+@use '@angular/material' as mat;
+
+html {
+  height: 100%;
+  color-scheme: light;
+  @include mat.theme(
+    (
+      color: (
+        primary: mat.$azure-palette,
+        tertiary: mat.$blue-palette,
+      ),
+      typography: Roboto,
+      density: 0,
+    )
+  );
+
+  --app-purple: #6264a7;
+  --app-purple-hover: #5558a0;
+  --app-purple-light: #f0f0fa;
+  --app-btn-bg: #6264a7;
+  --app-btn-hover: #5558a0;
+  --app-bg: #e8ebf0;
+  --app-surface: #ffffff;
+  --app-surface-2: #f7f8fa;
+  --app-border: #dde1e7;
+  --app-text: #11100f;
+  --app-text-muted: #5a5f78;
+  --app-disabled: #c7c9d4;
+  --app-placeholder: #646a82;
+  --app-sidebar-scroll-thumb: #70708c;
+  --app-sidebar-scroll-thumb-hover: #9292ad;
+  --app-error: #c4314b;
+  --app-error-bg: #fff0f2;
+  --app-success: #1a7a4a;
+  --app-success-bg: #e6f9f0;
+  --app-warning: #a07000;
+  --app-warning-bg: #fff8e6;
+}
+
+html.dark-theme {
+  color-scheme: dark;
+  --app-purple: #a6a8ee;
+  --app-purple-hover: #b9bbff;
+  --app-purple-light: #34354a;
+  --app-btn-bg: #5e61ad;
+  --app-btn-hover: #7073c4;
+  --app-bg: #171820;
+  --app-surface: #22232c;
+  --app-surface-2: #2b2d38;
+  --app-border: #41434f;
+  --app-text: #f0f1f5;
+  --app-text-muted: #a4a8ba;
+  --app-disabled: #4a4b56;
+  --app-placeholder: #9699a8;
+  --app-sidebar-scroll-thumb: #505365;
+  --app-sidebar-scroll-thumb-hover: #707388;
+  --app-error: #ffb4ab;
+  --app-error-bg: #512b30;
+  --app-success: #8fdbb4;
+  --app-success-bg: #1b3d2e;
+  --app-warning: #f3cb73;
+  --app-warning-bg: #44391e;
+}
+
+body {
+  background-color: var(--app-bg);
+  color: var(--app-text);
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  margin: 0;
+  height: 100%;
+}
