@@ -317,6 +317,12 @@ export class LiveRoomSession {
   }
 
   private async diagnoseAndFail(relayUrl: string): Promise<void> {
+    if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io') && relayUrl.includes(window.location.host)) {
+      this.fail(
+        'GitHub Pages hosts only static files and cannot run the WebSocket relay server. Deploy server/relay-server.mjs (on Render/Railway) and enter its wss://<relay-host>/ws URL in Server / TURN, or use Serverless Code / Optical Share.',
+      );
+      return;
+    }
     let hint = `Unable to connect to signaling/relay server at ${relayUrl}.`;
     try {
       const httpUrl = relayUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/ws\/?$/, '/health');
