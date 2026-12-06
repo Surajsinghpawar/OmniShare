@@ -78,7 +78,7 @@ h1 { margin: 6px 0; font-size: clamp(26px, 4vw, 34px); font-weight: 700; letter-
 }
 .tuning-summary { display: inline-flex; align-items: center; gap: 7px; mat-icon { width: 16px; height: 16px; font-size: 16px; color: var(--app-accent); } strong { color: var(--app-text); } }
 .tuning-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface-2); }
-.density-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.density-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
 .density-card { display: flex; flex-direction: column; gap: 2px; padding: 9px 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); text-align: left; font: inherit; cursor: pointer;
   strong { font-size: 12.5px; } span { font-size: 11px; color: var(--app-text-muted); }
   &.active { border-color: var(--app-accent); background: var(--app-accent-soft); }

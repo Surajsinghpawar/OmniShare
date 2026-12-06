@@ -6,6 +6,7 @@ import {
   OPTICAL_ROWS,
   OpticalFrameDecoder,
   TURBO_SYMBOL_SIZE,
+  ULTRA_SYMBOL_SIZE,
   decodeOpticalFrame,
   encodeOpticalGrid,
 } from './optical-frame';
@@ -318,6 +319,91 @@ describe('optical transfer protocol', () => {
 
     const recoveryImage = makeSkewedImage(encodeOpticalGrid(payload, 52), 640, 360);
     expect(decoder.decode(recoveryImage)).toEqual({ frameId: 52, payload });
+  });
+
+  it('auto-detects Ultra B/W (160x120) frames and tracks faster handheld motion', () => {
+    const decoder = new OpticalFrameDecoder();
+    const ultraPayload = Uint8Array.from({ length: ULTRA_SYMBOL_SIZE + 34 }, (_, index) => (index * 37 + 11) & 0xff);
+    for (let step = 0; step < 5; step++) {
+      const dx = step * 4;
+      const dy = step * 3;
+      const frame = makeSkewedImage(
+        encodeOpticalGrid(ultraPayload, 200 + step, 'ultra'),
+        1152,
+        864,
+        [
+          { sourceX: 80 + dx, sourceY: 50 + dy, targetX: 0, targetY: 0 },
+          { sourceX: 1050 + dx, sourceY: 55 + dy, targetX: 160, targetY: 0 },
+          { sourceX: 1040 + dx, sourceY: 805 + dy, targetX: 160, targetY: 120 },
+          { sourceX: 86 + dx, sourceY: 800 + dy, targetX: 0, targetY: 120 },
+        ],
+        undefined,
+        160,
+        120,
+      );
+      expect(decoder.decode(frame)).toEqual({ frameId: 200 + step, payload: ultraPayload });
+    }
+
+    const staticUltra = makeSkewedImage(
+      encodeOpticalGrid(ultraPayload, 210, 'ultra'),
+      1152,
+      864,
+      [
+        { sourceX: 80, sourceY: 50, targetX: 0, targetY: 0 },
+        { sourceX: 1050, sourceY: 55, targetX: 160, targetY: 0 },
+        { sourceX: 1040, sourceY: 805, targetX: 160, targetY: 120 },
+        { sourceX: 86, sourceY: 800, targetX: 0, targetY: 120 },
+      ],
+      undefined,
+      160,
+      120,
+    );
+    expect(decodeOpticalFrame(staticUltra)).toEqual({ frameId: 210, payload: ultraPayload });
+  });
+
+  it('decodes Ultra B/W frames under close-range mobile lens barrel distortion', () => {
+    const decoder = new OpticalFrameDecoder();
+    const ultraPayload = Uint8Array.from({ length: ULTRA_SYMBOL_SIZE + 34 }, (_, index) => (index * 41 + 9) & 0xff);
+    const width = 1088;
+    const height = 816;
+    const fill = 0.72;
+    const gridH = height * fill;
+    const gridW = gridH * (160 / 120);
+    const x0 = (width - gridW) / 2;
+    const y0 = (height - gridH) / 2;
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const normR2 = 1 / (cx * cx + cy * cy);
+    const barrelK = 0.03;
+
+    for (let step = 0; step < 3; step++) {
+      const grid = encodeOpticalGrid(ultraPayload, 300 + step, 'ultra');
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const dx = x - cx;
+          const dy = y - cy;
+          const r2 = (dx * dx + dy * dy) * normR2;
+          const distScale = 1 + barrelK * r2;
+          const sx = cx + dx * distScale;
+          const sy = cy + dy * distScale;
+          const gx = ((sx - x0) / gridW) * 160;
+          const gy = ((sy - y0) / gridH) * 120;
+          let lum = 100;
+          if (gx >= 0 && gx < 160 && gy >= 0 && gy < 120) {
+            lum = grid[Math.floor(gy) * 160 + Math.floor(gx)] ? 235 : 22;
+          } else if (gx >= -1.5 && gx < 161.5 && gy >= -1.5 && gy < 121.5) {
+            lum = 235;
+          }
+          const idx = (y * width + x) * 4;
+          data[idx] = lum;
+          data[idx + 1] = lum;
+          data[idx + 2] = lum;
+          data[idx + 3] = 255;
+        }
+      }
+      expect(decoder.decode({ width, height, data })).toEqual({ frameId: 300 + step, payload: ultraPayload });
+    }
   });
 });
 

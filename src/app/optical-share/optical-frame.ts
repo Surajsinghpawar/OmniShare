@@ -7,8 +7,10 @@ export const OPTICAL_WIDTH = 832;
 export const OPTICAL_HEIGHT = 624;
 export const TURBO_SYMBOL_SIZE = 1280;
 export const TURBO_MAX_PACKET_SIZE = 1350;
+export const ULTRA_SYMBOL_SIZE = 2048;
+export const ULTRA_MAX_PACKET_SIZE = 2100;
 
-export type OpticalGridDensity = 'standard' | 'turbo';
+export type OpticalGridDensity = 'standard' | 'turbo' | 'ultra';
 
 interface CalibrationPatch {
   readonly x: number;
@@ -27,14 +29,19 @@ interface GridProfile {
   readonly calibration: ReadonlyArray<CalibrationPatch>;
   readonly markerCenters: ReadonlyArray<{ x: number; y: number }>;
   readonly dataSlots: Array<{ x: number; y: number }>;
+  readonly baseGrid: Uint8Array;
+  readonly slotGridOffsets: Int32Array;
+  readonly slotCx: Float32Array;
+  readonly slotCy: Float32Array;
   readonly anchorCoords: ReadonlyArray<{ gx: number; gy: number }>;
   readonly slotAnchorWeights: Float32Array;
+  readonly slotWeightTotals: Float32Array;
 }
 
 const MARKER_SIZE = 9;
 const MARKER_CENTER = MARKER_SIZE / 2;
 const MARKER_PATTERN = createMarkerPattern();
-const WHITENING_MASK = createWhiteningMask(2048);
+const WHITENING_MASK = createWhiteningMask(2400);
 const FRAME_MAGIC = [0x4f, 0x46] as const;
 const FRAME_HEADER_RAW_SIZE = 8;
 const FRAME_HEADER_NSYM = 8;
@@ -42,6 +49,9 @@ const FRAME_HEADER_ENCODED_SIZE = FRAME_HEADER_RAW_SIZE + FRAME_HEADER_NSYM;
 const FRAME_TRAILER_SIZE = 4;
 const BODY_NSYM = 20;
 const SINGLE_BLOCK_MAX_RAW = 235;
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x12345678]).buffer)[0] === 0x78;
+const PIXEL_BLACK_32 = IS_LITTLE_ENDIAN ? 0xff000000 : 0x000000ff;
+const PIXEL_WHITE_32 = 0xffffffff;
 
 export const OPTICAL_MAX_PACKET_SIZE = 866;
 
@@ -70,6 +80,18 @@ const PROFILES: Record<OpticalGridDensity, GridProfile> = {
     { x: 60, y: 47, size: 2, white: false },
     { x: 65, y: 47, size: 2, white: true },
   ]),
+  ultra: createGridProfile('ultra', 160, 120, 1280, 960, ULTRA_MAX_PACKET_SIZE, [
+    { x: 73, y: 1, size: 2, white: false },
+    { x: 80, y: 1, size: 2, white: true },
+    { x: 157, y: 55, size: 2, white: false },
+    { x: 157, y: 62, size: 2, white: true },
+    { x: 73, y: 117, size: 2, white: false },
+    { x: 80, y: 117, size: 2, white: true },
+    { x: 1, y: 55, size: 2, white: true },
+    { x: 1, y: 62, size: 2, white: false },
+    { x: 76, y: 59, size: 2, white: false },
+    { x: 81, y: 59, size: 2, white: true },
+  ]),
 };
 
 function createGridProfile(
@@ -88,6 +110,35 @@ function createGridProfile(
     { x: MARKER_CENTER, y: rows - MARKER_CENTER },
   ];
   const dataSlots = createDataSlots(columns, rows, calibration);
+  const slotGridOffsets = new Int32Array(dataSlots.length);
+  const slotCx = new Float32Array(dataSlots.length);
+  const slotCy = new Float32Array(dataSlots.length);
+  for (let i = 0; i < dataSlots.length; i++) {
+    slotGridOffsets[i] = dataSlots[i].y * columns + dataSlots[i].x;
+    slotCx[i] = dataSlots[i].x + 0.5;
+    slotCy[i] = dataSlots[i].y + 0.5;
+  }
+
+  const baseGrid = new Uint8Array(columns * rows);
+  for (const patch of calibration) {
+    if (patch.white) {
+      setGridPatch(baseGrid, columns, patch.x, patch.y, patch.size, 1);
+    }
+  }
+  for (let markerIndex = 0; markerIndex < 4; markerIndex++) {
+    const origin = {
+      x: markerIndex === 1 || markerIndex === 2 ? columns - MARKER_SIZE : 0,
+      y: markerIndex >= 2 ? rows - MARKER_SIZE : 0,
+    };
+    for (let y = 0; y < MARKER_SIZE; y++) {
+      for (let x = 0; x < MARKER_SIZE; x++) {
+        if (MARKER_PATTERN[y * MARKER_SIZE + x]) {
+          baseGrid[(origin.y + y) * columns + (origin.x + x)] = 1;
+        }
+      }
+    }
+  }
+
   const anchorCoords: Array<{ gx: number; gy: number }> = [
     ...Array.from({ length: 5 }, (_, pair) => {
       const first = calibration[pair * 2];
@@ -101,6 +152,14 @@ function createGridProfile(
     ...markerCenters.map(center => ({ gx: center.x, gy: center.y })),
   ];
   const slotAnchorWeights = createSlotAnchorWeights(dataSlots, anchorCoords);
+  const slotWeightTotals = new Float32Array(dataSlots.length);
+  for (let i = 0; i < dataSlots.length; i++) {
+    const base = i * 9;
+    slotWeightTotals[i] =
+      slotAnchorWeights[base] + slotAnchorWeights[base + 1] + slotAnchorWeights[base + 2] +
+      slotAnchorWeights[base + 3] + slotAnchorWeights[base + 4] + slotAnchorWeights[base + 5] +
+      slotAnchorWeights[base + 6] + slotAnchorWeights[base + 7] + slotAnchorWeights[base + 8];
+  }
   return {
     id,
     columns,
@@ -111,8 +170,13 @@ function createGridProfile(
     calibration,
     markerCenters,
     dataSlots,
+    baseGrid,
+    slotGridOffsets,
+    slotCx,
+    slotCy,
     anchorCoords,
     slotAnchorWeights,
+    slotWeightTotals,
   };
 }
 
@@ -145,7 +209,9 @@ interface AnchorSample {
 
 export class OpticalFrameDecoder {
   private lastCorners: FinderCandidate[] | null = null;
+  private cornerVelocity: Array<{ dx: number; dy: number }> | null = null;
   private lastProfile: GridProfile = PROFILES.standard;
+  private lastRadialK = 0;
   private grayscaleBuffer: Uint8Array | null = null;
   private missCount = 0;
   private trackedMissStreak = 0;
@@ -162,13 +228,30 @@ export class OpticalFrameDecoder {
 
     let fullGrayReady = false;
     if (this.lastCorners) {
-      const bounds = cornerBoundingBox(this.lastCorners, image.width, image.height);
+      const predictedCorners = predictCorners(this.lastCorners, this.cornerVelocity);
+      const bounds = cornerBoundingBox(predictedCorners, image.width, image.height);
       const grayscale = grayscaleImageRoi(image, this.grayscaleBuffer, bounds);
-      const tracked = tryTrackedCorners(grayscale, image.width, image.height, this.lastCorners, this.lastProfile);
+      const tracked = tryTrackedCorners(
+        grayscale,
+        image.width,
+        image.height,
+        predictedCorners,
+        this.lastProfile,
+        this.lastRadialK,
+        this.trackedMissStreak === 6,
+      );
       if (tracked.frame) {
-        this.lastCorners = tracked.directHit
-          ? refineSingleCorner(grayscale, image.width, image.height, tracked.corners, this.decodeCount & 3, this.lastProfile)
-          : tracked.corners;
+        if (tracked.directHit) {
+          const nextCorners = refineSingleCorner(grayscale, image.width, image.height, tracked.corners, this.decodeCount & 3, this.lastProfile);
+          this.lastCorners = nextCorners;
+          if (this.cornerVelocity) {
+            this.cornerVelocity = dampCornerVelocity(this.cornerVelocity);
+          }
+        } else {
+          this.cornerVelocity = updateCornerVelocity(this.lastCorners, tracked.corners, this.cornerVelocity);
+          this.lastCorners = tracked.corners;
+        }
+        this.lastRadialK = tracked.radialK;
         this.decodeCount++;
         this.missCount = 0;
         this.trackedMissStreak = 0;
@@ -176,6 +259,7 @@ export class OpticalFrameDecoder {
       }
       if (tracked.stillAligned && this.trackedMissStreak < 12) {
         this.lastCorners = tracked.corners;
+        this.cornerVelocity = null;
         this.trackedMissStreak++;
         return null;
       }
@@ -188,10 +272,14 @@ export class OpticalFrameDecoder {
     const grayscale = this.grayscaleBuffer;
 
     const allowFullResFallback = Math.max(image.width, image.height) < 900 || this.missCount % 2 === 0;
-    const detected = detectAndDecode(grayscale, image.width, image.height, !allowFullResFallback, this.lastProfile);
+    const detected = detectAndDecode(grayscale, image.width, image.height, !allowFullResFallback, this.lastProfile, this.lastRadialK);
     if (detected) {
+      this.cornerVelocity = this.lastCorners
+        ? updateCornerVelocity(this.lastCorners, detected.corners, this.cornerVelocity)
+        : null;
       this.lastCorners = detected.corners;
       this.lastProfile = detected.profile;
+      this.lastRadialK = detected.radialK;
       this.decodeCount++;
       this.missCount = 0;
       this.trackedMissStreak = 0;
@@ -204,13 +292,17 @@ export class OpticalFrameDecoder {
     } else {
       this.trackedMissStreak = 0;
       this.lastCorners = null;
+      this.cornerVelocity = null;
+      this.lastRadialK = 0;
     }
     return null;
   }
 
   reset(): void {
     this.lastCorners = null;
+    this.cornerVelocity = null;
     this.lastProfile = PROFILES.standard;
+    this.lastRadialK = 0;
     this.grayscaleBuffer = null;
     this.missCount = 0;
     this.trackedMissStreak = 0;
@@ -227,13 +319,14 @@ export function encodeOpticalGrid(
   if (payload.length > profile.maxPacketSize || !Number.isInteger(frameId) || frameId < 0 || frameId > 0xffffffff) {
     throw new RangeError('Optical frame payload or frame ID is out of range.');
   }
-  const grid = createBaseGrid(profile);
+  const grid = new Uint8Array(profile.baseGrid);
   const frameBytes = encodeFrameBytes(payload, frameId);
 
   let paddingState = (frameId ^ 0xa341316c) >>> 0;
   const totalEncodedBits = frameBytes.length * 8;
-  for (let bit = 0; bit < profile.dataSlots.length; bit++) {
-    const slot = profile.dataSlots[bit];
+  const slotOffsets = profile.slotGridOffsets;
+  const slotCount = slotOffsets.length;
+  for (let bit = 0; bit < slotCount; bit++) {
     let value: number;
     if (bit < totalEncodedBits) {
       value = (frameBytes[bit >>> 3] >>> (7 - (bit & 7))) & 1;
@@ -244,10 +337,41 @@ export function encodeOpticalGrid(
       value = paddingState >>> 31;
     }
     if (value) {
-      grid[slot.y * profile.columns + slot.x] = 1;
+      grid[slotOffsets[bit]] = 1;
     }
   }
   return grid;
+}
+
+interface RenderSurface {
+  readonly canvas: HTMLCanvasElement;
+  readonly context: CanvasRenderingContext2D;
+  readonly imageData: ImageData;
+  readonly pixels32: Uint32Array;
+}
+
+const RENDER_SURFACE_CACHE = new Map<OpticalGridDensity, RenderSurface>();
+
+function getRenderSurface(profile: GridProfile): RenderSurface | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  let surface = RENDER_SURFACE_CACHE.get(profile.id);
+  if (surface) {
+    return surface;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = profile.columns;
+  canvas.height = profile.rows;
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context || typeof context.createImageData !== 'function') {
+    return null;
+  }
+  const imageData = context.createImageData(profile.columns, profile.rows);
+  const pixels32 = new Uint32Array(imageData.data.buffer);
+  surface = { canvas, context, imageData, pixels32 };
+  RENDER_SURFACE_CACHE.set(profile.id, surface);
+  return surface;
 }
 
 export function renderOpticalFrame(
@@ -267,9 +391,21 @@ export function renderOpticalFrame(
   if (canvas.height !== profile.height) {
     canvas.height = profile.height;
   }
+  const grid = encodeOpticalGrid(payload, frameId, density);
+  const surface = typeof context.drawImage === 'function' ? getRenderSurface(profile) : null;
+  if (surface) {
+    const pixels32 = surface.pixels32;
+    for (let i = 0; i < grid.length; i++) {
+      pixels32[i] = grid[i] ? PIXEL_WHITE_32 : PIXEL_BLACK_32;
+    }
+    surface.context.putImageData(surface.imageData, 0, 0);
+    context.imageSmoothingEnabled = false;
+    context.drawImage(surface.canvas, 0, 0, profile.width, profile.height);
+    return;
+  }
+
   context.fillStyle = '#000';
   context.fillRect(0, 0, profile.width, profile.height);
-  const grid = encodeOpticalGrid(payload, frameId, density);
   context.fillStyle = '#fff';
   const cellWidth = profile.width / profile.columns;
   const cellHeight = profile.height / profile.rows;
@@ -298,24 +434,89 @@ export function decodeOpticalFrame(image: OpticalPixelImage): DecodedOpticalFram
   return detectAndDecode(grayscale, image.width, image.height)?.frame ?? null;
 }
 
-function createBaseGrid(profile: GridProfile): Uint8Array {
-  const grid = new Uint8Array(profile.columns * profile.rows);
-  for (const patch of profile.calibration) {
-    if (patch.white) {
-      setGridPatch(grid, profile.columns, patch.x, patch.y, patch.size, 1);
+const MAX_CORNER_VELOCITY_PX = 14;
+const MIN_CORNER_VELOCITY_PX = 0.8;
+
+function predictCorners(
+  corners: ReadonlyArray<FinderCandidate>,
+  velocity: ReadonlyArray<{ dx: number; dy: number }> | null,
+): FinderCandidate[] {
+  if (!velocity || velocity.length !== corners.length) {
+    return corners.map(c => ({ ...c }));
+  }
+  let maxSpeed = 0;
+  for (let i = 0; i < velocity.length; i++) {
+    const speed = Math.hypot(velocity[i].dx, velocity[i].dy);
+    if (speed > maxSpeed) {
+      maxSpeed = speed;
     }
   }
-  for (let markerIndex = 0; markerIndex < 4; markerIndex++) {
-    const origin = markerOrigin(markerIndex, profile);
-    for (let y = 0; y < MARKER_SIZE; y++) {
-      for (let x = 0; x < MARKER_SIZE; x++) {
-        if (MARKER_PATTERN[y * MARKER_SIZE + x]) {
-          grid[(origin.y + y) * profile.columns + (origin.x + x)] = 1;
-        }
+  if (maxSpeed < MIN_CORNER_VELOCITY_PX) {
+    return corners.map(c => ({ ...c }));
+  }
+  return corners.map((corner, i) => ({
+    ...corner,
+    x: corner.x + velocity[i].dx * 0.75,
+    y: corner.y + velocity[i].dy * 0.75,
+  }));
+}
+
+function dampCornerVelocity(
+  velocity: ReadonlyArray<{ dx: number; dy: number }>,
+): Array<{ dx: number; dy: number }> | null {
+  let maxSpeed = 0;
+  const damped = velocity.map(v => {
+    const dx = v.dx * 0.8;
+    const dy = v.dy * 0.8;
+    const speed = Math.hypot(dx, dy);
+    if (speed > maxSpeed) {
+      maxSpeed = speed;
+    }
+    return { dx, dy };
+  });
+  return maxSpeed >= MIN_CORNER_VELOCITY_PX ? damped : null;
+}
+
+function updateCornerVelocity(
+  previous: ReadonlyArray<FinderCandidate>,
+  next: ReadonlyArray<FinderCandidate>,
+  currentVelocity: ReadonlyArray<{ dx: number; dy: number }> | null,
+): Array<{ dx: number; dy: number }> | null {
+  const updated: Array<{ dx: number; dy: number }> = [];
+  let maxSpeed = 0;
+  for (let i = 0; i < next.length; i++) {
+    const rawDx = next[i].x - previous[i].x;
+    const rawDy = next[i].y - previous[i].y;
+    const rawSpeed = Math.hypot(rawDx, rawDy);
+    if (rawSpeed > MAX_CORNER_VELOCITY_PX * 2) {
+      return null;
+    }
+    if (currentVelocity) {
+      const prevDx = currentVelocity[i].dx;
+      const prevDy = currentVelocity[i].dy;
+      const prevSpeed = Math.hypot(prevDx, prevDy);
+      // Cancel velocity prediction immediately when oscillatory tremor reverses direction.
+      if (prevSpeed >= MIN_CORNER_VELOCITY_PX && rawSpeed >= MIN_CORNER_VELOCITY_PX &&
+          rawDx * prevDx + rawDy * prevDy <= 0) {
+        return null;
       }
     }
+    const prevDx = currentVelocity?.[i]?.dx ?? rawDx;
+    const prevDy = currentVelocity?.[i]?.dy ?? rawDy;
+    let dx = prevDx * 0.45 + rawDx * 0.55;
+    let dy = prevDy * 0.45 + rawDy * 0.55;
+    const speed = Math.hypot(dx, dy);
+    if (speed > MAX_CORNER_VELOCITY_PX) {
+      const scale = MAX_CORNER_VELOCITY_PX / speed;
+      dx *= scale;
+      dy *= scale;
+    }
+    if (speed > maxSpeed) {
+      maxSpeed = speed;
+    }
+    updated.push({ dx, dy });
   }
-  return grid;
+  return maxSpeed >= MIN_CORNER_VELOCITY_PX ? updated : null;
 }
 
 function encodeFrameBytes(payload: Uint8Array, frameId: number): Uint8Array {
@@ -913,7 +1114,8 @@ function tryCandidateQuads(
   height: number,
   rawCandidates: FinderCandidate[],
   profiles: ReadonlyArray<GridProfile>,
-): { corners: FinderCandidate[]; frame: DecodedOpticalFrame; profile: GridProfile } | null {
+  preferredRadialK = 0,
+): { corners: FinderCandidate[]; frame: DecodedOpticalFrame; profile: GridProfile; radialK: number } | null {
   if (rawCandidates.length < 4) {
     return null;
   }
@@ -953,9 +1155,9 @@ function tryCandidateQuads(
         continue;
       }
       attempts++;
-      const frame = decodeWithTransform(grayscale, width, height, oriented.transform, profile);
-      if (frame) {
-        return { corners: oriented.corners, frame, profile };
+      const decoded = decodeWithRadialSearch(grayscale, width, height, oriented.transform, profile, preferredRadialK);
+      if (decoded) {
+        return { corners: oriented.corners, frame: decoded.frame, profile, radialK: decoded.radialK };
       }
       if (attempts >= maxAttempts) {
         return null;
@@ -965,19 +1167,26 @@ function tryCandidateQuads(
   return null;
 }
 
+const ALL_PROFILES: ReadonlyArray<GridProfile> = [PROFILES.standard, PROFILES.turbo, PROFILES.ultra];
+
 function detectAndDecode(
   grayscale: Uint8Array,
   width: number,
   height: number,
   fastOnly = false,
   preferredProfile: GridProfile = PROFILES.standard,
-): { corners: FinderCandidate[]; frame: DecodedOpticalFrame; profile: GridProfile } | null {
-  const alternateProfile = preferredProfile.id === 'standard' ? PROFILES.turbo : PROFILES.standard;
-  const profiles = [preferredProfile, alternateProfile];
+  preferredRadialK = 0,
+): { corners: FinderCandidate[]; frame: DecodedOpticalFrame; profile: GridProfile; radialK: number } | null {
+  const profiles: GridProfile[] = [preferredProfile];
+  for (const candidate of ALL_PROFILES) {
+    if (candidate.id !== preferredProfile.id) {
+      profiles.push(candidate);
+    }
+  }
   const canDownsample = Math.max(width, height) >= 900;
   if (canDownsample) {
     const fastCandidates = findFinderCandidates(grayscale, width, height, true);
-    const fastResult = tryCandidateQuads(grayscale, width, height, fastCandidates, profiles);
+    const fastResult = tryCandidateQuads(grayscale, width, height, fastCandidates, profiles, preferredRadialK);
     if (fastResult) {
       return fastResult;
     }
@@ -987,7 +1196,7 @@ function detectAndDecode(
   }
 
   const fullCandidates = findFinderCandidates(grayscale, width, height, false);
-  return tryCandidateQuads(grayscale, width, height, fullCandidates, profiles);
+  return tryCandidateQuads(grayscale, width, height, fullCandidates, profiles, preferredRadialK);
 }
 
 function tryTrackedCorners(
@@ -996,15 +1205,17 @@ function tryTrackedCorners(
   height: number,
   previous: FinderCandidate[],
   profile: GridProfile,
-): { corners: FinderCandidate[]; frame: DecodedOpticalFrame | null; stillAligned: boolean; directHit: boolean } {
+  preferredRadialK = 0,
+  probeRadial = false,
+): { corners: FinderCandidate[]; frame: DecodedOpticalFrame | null; stillAligned: boolean; directHit: boolean; radialK: number } {
   const cloned = previous.map(c => ({ ...c }));
   const initialTransform = solveHomography(cloned, profile);
   if (!initialTransform) {
-    return { corners: cloned, frame: null, stillAligned: false, directHit: false };
+    return { corners: cloned, frame: null, stillAligned: false, directHit: false, radialK: preferredRadialK };
   }
-  const direct = decodeWithTransform(grayscale, width, height, initialTransform, profile);
+  const direct = decodeWithTransform(grayscale, width, height, initialTransform, profile, preferredRadialK);
   if (direct) {
-    return { corners: cloned, frame: direct, stillAligned: true, directHit: true };
+    return { corners: cloned, frame: direct, stillAligned: true, directHit: true, radialK: preferredRadialK };
   }
   const refined = refineQuadCorners(grayscale, width, height, cloned, profile);
   let maxDelta = 0;
@@ -1014,16 +1225,21 @@ function tryTrackedCorners(
   }
   const refinedTransform = solveHomography(refined, profile);
   if (!refinedTransform) {
-    return { corners: cloned, frame: null, stillAligned: false, directHit: false };
+    return { corners: cloned, frame: null, stillAligned: false, directHit: false, radialK: preferredRadialK };
   }
-  if (maxDelta >= 0.4) {
-    const frame = decodeWithTransform(grayscale, width, height, refinedTransform, profile);
+  if (probeRadial) {
+    const decoded = decodeWithRadialSearch(grayscale, width, height, refinedTransform, profile, preferredRadialK);
+    if (decoded) {
+      return { corners: refined, frame: decoded.frame, stillAligned: true, directHit: false, radialK: decoded.radialK };
+    }
+  } else if (maxDelta >= 0.4) {
+    const frame = decodeWithTransform(grayscale, width, height, refinedTransform, profile, preferredRadialK);
     if (frame) {
-      return { corners: refined, frame, stillAligned: true, directHit: false };
+      return { corners: refined, frame, stillAligned: true, directHit: false, radialK: preferredRadialK };
     }
   }
-  const anchors = collectThresholdAnchors(grayscale, width, height, refinedTransform, profile);
-  return { corners: refined, frame: null, stillAligned: anchors !== null, directHit: false };
+  const anchors = collectThresholdAnchors(grayscale, width, height, refinedTransform, profile, preferredRadialK);
+  return { corners: refined, frame: null, stillAligned: anchors !== null, directHit: false, radialK: preferredRadialK };
 }
 
 function orderClockwiseQuad(points: FinderCandidate[]): FinderCandidate[] | null {
@@ -1289,20 +1505,49 @@ function markerContrastScore(
   return whiteSum / whiteCount - blackSum / blackCount;
 }
 
+const RADIAL_PROBE_VALUES = [0, 0.016, 0.032, 0.048, -0.02] as const;
+
+function decodeWithRadialSearch(
+  grayscale: Uint8Array,
+  width: number,
+  height: number,
+  transform: number[],
+  profile: GridProfile,
+  initialRadialK: number,
+): { frame: DecodedOpticalFrame; radialK: number } | null {
+  if (!Number.isNaN(initialRadialK)) {
+    const initial = decodeWithTransform(grayscale, width, height, transform, profile, initialRadialK);
+    if (initial) {
+      return { frame: initial, radialK: initialRadialK };
+    }
+  }
+  for (const radialK of RADIAL_PROBE_VALUES) {
+    if (radialK === initialRadialK) {
+      continue;
+    }
+    const frame = decodeWithTransform(grayscale, width, height, transform, profile, radialK);
+    if (frame) {
+      return { frame, radialK };
+    }
+  }
+  return null;
+}
+
 function decodeWithTransform(
   grayscale: Uint8Array,
   width: number,
   height: number,
   transform: number[],
   profile: GridProfile,
+  radialK = 0,
 ): DecodedOpticalFrame | null {
-  const anchors = collectThresholdAnchors(grayscale, width, height, transform, profile);
+  const anchors = collectThresholdAnchors(grayscale, width, height, transform, profile, radialK);
   if (!anchors) {
     return null;
   }
 
   const headerEncoded = new Uint8Array(FRAME_HEADER_ENCODED_SIZE);
-  readSlotBytes(grayscale, width, height, transform, anchors, 0, FRAME_HEADER_ENCODED_SIZE, headerEncoded, profile);
+  readSlotBytes(grayscale, width, height, transform, anchors, 0, FRAME_HEADER_ENCODED_SIZE, headerEncoded, profile, radialK);
   applyWhiteningBytes(headerEncoded, 0);
 
   const headerRaw = rsDecode(headerEncoded, FRAME_HEADER_NSYM);
@@ -1325,7 +1570,7 @@ function decodeWithTransform(
   const bodyEncoded = new Uint8Array(encBodyLen);
   readSlotBytes(
     grayscale, width, height, transform, anchors,
-    FRAME_HEADER_ENCODED_SIZE, encBodyLen, bodyEncoded, profile,
+    FRAME_HEADER_ENCODED_SIZE, encBodyLen, bodyEncoded, profile, radialK,
   );
   applyWhiteningBytes(bodyEncoded, FRAME_HEADER_ENCODED_SIZE);
 
@@ -1352,14 +1597,15 @@ function collectThresholdAnchors(
   height: number,
   transform: number[],
   profile: GridProfile,
+  radialK = 0,
 ): AnchorSample[] | null {
   const anchors: AnchorSample[] = [];
 
   for (let pair = 0; pair < 5; pair++) {
     const first = profile.calibration[pair * 2];
     const second = profile.calibration[pair * 2 + 1];
-    const lumFirst = samplePatchGray(grayscale, width, height, transform, first);
-    const lumSecond = samplePatchGray(grayscale, width, height, transform, second);
+    const lumFirst = samplePatchGray(grayscale, width, height, transform, first, profile, radialK);
+    const lumSecond = samplePatchGray(grayscale, width, height, transform, second, profile, radialK);
     const whiteLum = first.white ? lumFirst : lumSecond;
     const blackLum = first.white ? lumSecond : lumFirst;
     if (whiteLum - blackLum < (pair < 4 ? 14 : 12)) {
@@ -1425,16 +1671,84 @@ function readSlotBytes(
   byteLength: number,
   target: Uint8Array,
   profile: GridProfile,
+  radialK = 0,
 ): void {
   const startBit = byteOffset * 8;
   const endBit = startBit + byteLength * 8;
   const anchorCount = anchors.length;
-  const { dataSlots, slotAnchorWeights } = profile;
+  const { slotCx, slotCy, slotAnchorWeights, slotWeightTotals, columns, rows } = profile;
+  const halfCols = columns * 0.5;
+  const halfRows = rows * 0.5;
+  const invCornerHalfX = 1 / (halfCols - MARKER_CENTER);
+  const invCornerHalfY = 1 / (halfRows - MARKER_CENTER);
   const t0 = transform[0], t1 = transform[1], t2 = transform[2];
   const t3 = transform[3], t4 = transform[4], t5 = transform[5];
   const t6 = transform[6], t7 = transform[7];
   const maxX = width - 1.001;
   const maxY = height - 1.001;
+
+  if (anchorCount === 9 && anchors[8].id === 8) {
+    const a0 = anchors[0].threshold;
+    const a1 = anchors[1].threshold;
+    const a2 = anchors[2].threshold;
+    const a3 = anchors[3].threshold;
+    const a4 = anchors[4].threshold;
+    const a5 = anchors[5].threshold;
+    const a6 = anchors[6].threshold;
+    const a7 = anchors[7].threshold;
+    const a8 = anchors[8].threshold;
+
+    for (let bit = startBit; bit < endBit; bit++) {
+      let cx = slotCx[bit];
+      let cy = slotCy[bit];
+      if (radialK !== 0) {
+        const du = cx - halfCols;
+        const dv = cy - halfRows;
+        const u = du * invCornerHalfX;
+        const v = dv * invCornerHalfY;
+        const factor = radialK * ((1 - u * u) * 0.64 + (1 - v * v) * 0.36);
+        cx += du * factor;
+        cy += dv * factor;
+      }
+      const invD = 1 / (t6 * cx + t7 * cy + 1);
+      let px = (t0 * cx + t1 * cy + t2) * invD;
+      let py = (t3 * cx + t4 * cy + t5) * invD;
+      if (px < 0) px = 0;
+      else if (px > maxX) px = maxX;
+      if (py < 0) py = 0;
+      else if (py > maxY) py = maxY;
+      const x0 = px | 0;
+      const y0 = py | 0;
+      const fx = px - x0;
+      const fy = py - y0;
+      const row0 = y0 * width + x0;
+      const row1 = row0 + width;
+      const v00 = grayscale[row0];
+      const v10 = grayscale[row0 + 1];
+      const v01 = grayscale[row1];
+      const v11 = grayscale[row1 + 1];
+      const top = v00 + (v10 - v00) * fx;
+      const lum = top + (v01 + (v11 - v01) * fx - top) * fy;
+
+      const wBase = bit * 9;
+      const weightedSum =
+        a0 * slotAnchorWeights[wBase] +
+        a1 * slotAnchorWeights[wBase + 1] +
+        a2 * slotAnchorWeights[wBase + 2] +
+        a3 * slotAnchorWeights[wBase + 3] +
+        a4 * slotAnchorWeights[wBase + 4] +
+        a5 * slotAnchorWeights[wBase + 5] +
+        a6 * slotAnchorWeights[wBase + 6] +
+        a7 * slotAnchorWeights[wBase + 7] +
+        a8 * slotAnchorWeights[wBase + 8];
+      if (lum * slotWeightTotals[bit] > weightedSum) {
+        const localBit = bit - startBit;
+        target[localBit >>> 3] |= 1 << (7 - (localBit & 7));
+      }
+    }
+    return;
+  }
+
   const anchorIds = new Int32Array(anchorCount);
   const anchorThresholds = new Float64Array(anchorCount);
   for (let a = 0; a < anchorCount; a++) {
@@ -1443,9 +1757,17 @@ function readSlotBytes(
   }
 
   for (let bit = startBit; bit < endBit; bit++) {
-    const slot = dataSlots[bit];
-    const cx = slot.x + 0.5;
-    const cy = slot.y + 0.5;
+    let cx = slotCx[bit];
+    let cy = slotCy[bit];
+    if (radialK !== 0) {
+      const du = cx - halfCols;
+      const dv = cy - halfRows;
+      const u = du * invCornerHalfX;
+      const v = dv * invCornerHalfY;
+      const factor = radialK * ((1 - u * u) * 0.64 + (1 - v * v) * 0.36);
+      cx += du * factor;
+      cy += dv * factor;
+    }
     const invD = 1 / (t6 * cx + t7 * cy + 1);
     let px = (t0 * cx + t1 * cy + t2) * invD;
     let py = (t3 * cx + t4 * cy + t5) * invD;
@@ -1549,12 +1871,14 @@ function samplePatchGray(
   height: number,
   transform: number[],
   patch: { x: number; y: number; size: number },
+  profile?: GridProfile,
+  radialK = 0,
 ): number {
   let total = 0;
   let count = 0;
   for (let y = 0; y < patch.size; y++) {
     for (let x = 0; x < patch.size; x++) {
-      total += sampleSlotGray(grayscale, width, height, transform, patch.x + x, patch.y + y);
+      total += sampleSlotGray(grayscale, width, height, transform, patch.x + x, patch.y + y, profile, radialK);
       count++;
     }
   }
@@ -1568,9 +1892,22 @@ function sampleSlotGray(
   transform: number[],
   cellX: number,
   cellY: number,
+  profile?: GridProfile,
+  radialK = 0,
 ): number {
-  const cx = cellX + 0.5;
-  const cy = cellY + 0.5;
+  let cx = cellX + 0.5;
+  let cy = cellY + 0.5;
+  if (radialK !== 0 && profile) {
+    const halfCols = profile.columns * 0.5;
+    const halfRows = profile.rows * 0.5;
+    const du = cx - halfCols;
+    const dv = cy - halfRows;
+    const u = du / (halfCols - MARKER_CENTER);
+    const v = dv / (halfRows - MARKER_CENTER);
+    const factor = radialK * ((1 - u * u) * 0.64 + (1 - v * v) * 0.36);
+    cx += du * factor;
+    cy += dv * factor;
+  }
   const invD = 1 / (transform[6] * cx + transform[7] * cy + 1);
   const px = (transform[0] * cx + transform[1] * cy + transform[2]) * invD;
   const py = (transform[3] * cx + transform[4] * cy + transform[5]) * invD;

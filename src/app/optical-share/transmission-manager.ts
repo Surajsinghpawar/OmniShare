@@ -1,6 +1,11 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { FountainEncoder } from './fountain-code';
-import { OpticalGridDensity, TURBO_SYMBOL_SIZE, renderOpticalFrame } from './optical-frame';
+import {
+  OpticalGridDensity,
+  TURBO_SYMBOL_SIZE,
+  ULTRA_SYMBOL_SIZE,
+  renderOpticalFrame,
+} from './optical-frame';
 import {
   PACKET_TYPE_HEADER,
   PACKET_TYPE_SYMBOL,
@@ -18,7 +23,7 @@ export type SenderFrameRate = 12 | 15 | 20 | 24 | 30;
 const DEFAULT_SENDER_FPS: SenderFrameRate = 24;
 const STARTUP_HEADER_INTERVAL_FRAMES = 8;
 const STARTUP_WINDOW_FRAMES = 32;
-const STEADY_HEADER_INTERVAL_FRAMES = 24;
+const STEADY_HEADER_INTERVAL_FRAMES = 36;
 
 @Injectable({ providedIn: 'root' })
 export class TransmissionManager {
@@ -68,7 +73,7 @@ export class TransmissionManager {
     this.clearPrepared();
     this.gridDensity.set(density);
     const generation = this.preparationGeneration;
-    const requestedSymbolSize = density === 'turbo' ? TURBO_SYMBOL_SIZE : SYMBOL_SIZE;
+    const requestedSymbolSize = symbolSizeForDensity(density);
     this.status.set('preparing');
     this.phase.set('Starting');
     this.errorMessage.set('');
@@ -85,7 +90,7 @@ export class TransmissionManager {
       this.encrypted = prepared.encrypted;
       this.manifest.set(prepared.manifest);
       const packetSymbolSize = prepared.manifest.symbolSize;
-      this.gridDensity.set(packetSymbolSize > SYMBOL_SIZE ? 'turbo' : 'standard');
+      this.gridDensity.set(densityFromSymbolSize(packetSymbolSize));
       this.repairStride = coprimeStride(prepared.manifest.sourcePacketCount);
       this.headerPackets = splitManifest(prepared.manifestBytes, packetSymbolSize).map((payload, sequence) =>
         encodePacket({
@@ -200,11 +205,11 @@ export class TransmissionManager {
       let sequence = this.dataSequence;
       if (sequence >= manifest.sourcePacketCount) {
         const repairStep = sequence - manifest.sourcePacketCount;
-        if (repairStep % 3 === 0) {
-          const systematicIndex = Math.floor(repairStep / 3);
+        if (repairStep % 5 === 0) {
+          const systematicIndex = Math.floor(repairStep / 5);
           sequence = (systematicIndex * this.repairStride) % manifest.sourcePacketCount;
         } else {
-          const fountainIndex = repairStep - 1 - Math.floor(repairStep / 3);
+          const fountainIndex = repairStep - 1 - Math.floor(repairStep / 5);
           sequence = manifest.sourcePacketCount + fountainIndex;
         }
       }
@@ -222,10 +227,31 @@ export class TransmissionManager {
       }
       this.dataSequence++;
     }
-    const renderDensity: OpticalGridDensity = manifest.symbolSize > SYMBOL_SIZE ? 'turbo' : 'standard';
+    const renderDensity = densityFromSymbolSize(manifest.symbolSize);
     renderOpticalFrame(canvas, packet, this.frameSequence, renderDensity);
     this.frameSequence = (this.frameSequence + 1) >>> 0;
   }
+}
+
+function symbolSizeForDensity(density: OpticalGridDensity): number {
+  switch (density) {
+    case 'ultra':
+      return ULTRA_SYMBOL_SIZE;
+    case 'turbo':
+      return TURBO_SYMBOL_SIZE;
+    default:
+      return SYMBOL_SIZE;
+  }
+}
+
+function densityFromSymbolSize(symbolSize: number): OpticalGridDensity {
+  if (symbolSize >= ULTRA_SYMBOL_SIZE) {
+    return 'ultra';
+  }
+  if (symbolSize > SYMBOL_SIZE) {
+    return 'turbo';
+  }
+  return 'standard';
 }
 
 function isHeaderFrame(frameSequence: number): boolean {

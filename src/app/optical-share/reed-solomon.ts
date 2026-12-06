@@ -42,8 +42,8 @@ export function rsDecode(received: Uint8Array, nsym: number): Uint8Array | null 
   if (received.length <= nsym || received.length > 255 || nsym < 2) {
     return null;
   }
-  const syndromes = computeSyndromes(received, nsym);
-  if (syndromes.every(value => value === 0)) {
+  const syndromes = new Uint8Array(nsym);
+  if (computeSyndromesInPlace(received, nsym, syndromes) === 0) {
     return received.slice(0, received.length - nsym);
   }
 
@@ -63,8 +63,7 @@ export function rsDecode(received: Uint8Array, nsym: number): Uint8Array | null 
     return null;
   }
 
-  const recheck = computeSyndromes(corrected, nsym);
-  if (!recheck.every(value => value === 0)) {
+  if (computeSyndromesInPlace(corrected, nsym, syndromes) !== 0) {
     return null;
   }
   return corrected.slice(0, corrected.length - nsym);
@@ -156,12 +155,24 @@ function getGenerator(nsym: number): Uint8Array {
   return generator;
 }
 
-function computeSyndromes(message: Uint8Array, nsym: number): Uint8Array {
-  const syndromes = new Uint8Array(nsym);
+function computeSyndromesInPlace(message: Uint8Array, nsym: number, syndromes: Uint8Array): number {
+  let nonZero = 0;
+  const len = message.length;
   for (let index = 0; index < nsym; index++) {
-    syndromes[index] = evalPoly(message, GF_EXP[index]);
+    const x = GF_EXP[index];
+    const logX = GF_LOG[x];
+    let result = message[0] ?? 0;
+    for (let i = 1; i < len; i++) {
+      if (result !== 0) {
+        result = GF_EXP[GF_LOG[result] + logX] ^ message[i];
+      } else {
+        result = message[i];
+      }
+    }
+    syndromes[index] = result;
+    nonZero |= result;
   }
-  return syndromes;
+  return nonZero;
 }
 
 function findErrorLocator(syndromes: Uint8Array, nsym: number): Uint8Array {

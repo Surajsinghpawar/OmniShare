@@ -217,7 +217,7 @@
       <button type="button" class="tuning-toggle" (click)="toggleAdvancedOptions()" [attr.aria-expanded]="showAdvancedOptions()">
         <span class="tuning-summary">
           <mat-icon>tune</mat-icon>
-          <span>Optical tuning: <strong>{{ gridDensity() === 'turbo' ? 'Turbo' : 'Standard' }}</strong> · <strong>{{ sender.frameRate() }} fps</strong></span>
+          <span>Optical tuning: <strong>{{ gridDensityLabel() }}</strong> · <strong>{{ sender.frameRate() }} fps</strong></span>
         </span>
         <mat-icon>{{ showAdvancedOptions() ? 'expand_less' : 'expand_more' }}</mat-icon>
       </button>
@@ -228,12 +228,22 @@
             <button
               type="button"
               class="density-card"
+              [class.active]="gridDensity() === 'ultra'"
+              [disabled]="sending()"
+              (click)="onGridDensityChange('ultra')"
+            >
+              <strong>Ultra B/W</strong>
+              <span>2.05 KB/frame · Crisp close-range screens</span>
+            </button>
+            <button
+              type="button"
+              class="density-card"
               [class.active]="gridDensity() === 'turbo'"
               [disabled]="sending()"
               (click)="onGridDensityChange('turbo')"
             >
               <strong>Turbo B/W</strong>
-              <span>1.28 KB/frame · Faster on crisp screens</span>
+              <span>1.28 KB/frame · Balanced fast screens</span>
             </button>
             <button
               type="button"
@@ -252,8 +262,8 @@
               <option value="12" [selected]="sender.frameRate() === 12">12 fps (Mobile Sync)</option>
               <option value="15" [selected]="sender.frameRate() === 15">15 fps (Steady)</option>
               <option value="20" [selected]="sender.frameRate() === 20">20 fps (Balanced · 60Hz)</option>
-              <option value="24" [selected]="sender.frameRate() === 24">24 fps (Fast · Default)</option>
-              <option value="30" [selected]="sender.frameRate() === 30">30 fps (Max)</option>
+              <option value="24" [selected]="sender.frameRate() === 24">24 fps (Optimal · Default)</option>
+              <option value="30" [selected]="sender.frameRate() === 30">30 fps (High-FPS Cam Only)</option>
             </select>
           </label>
         </div>

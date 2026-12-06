@@ -25,6 +25,18 @@ export type FullscreenBackground = 'gray' | 'black' | 'light';
 export type OpticalViewMode = 'send' | 'receive' | 'split';
 export type SendInputKind = 'file' | 'note';
 
+interface WakeLockSentinelLike {
+  readonly released?: boolean;
+  release: () => Promise<void>;
+  addEventListener?: (type: 'release', listener: () => void) => void;
+}
+
+interface NavigatorWithWakeLock {
+  readonly wakeLock?: {
+    request: (type: 'screen') => Promise<WakeLockSentinelLike>;
+  };
+}
+
 @Component({
   selector: 'app-optical-share',
   imports: [MatIconModule],
@@ -71,6 +83,16 @@ export class OpticalShare implements OnInit, OnDestroy {
   readonly receiver = inject(ReceiverManager);
 
   readonly sending = computed(() => this.sender.status() === 'sending');
+  readonly gridDensityLabel = computed(() => {
+    switch (this.gridDensity()) {
+      case 'ultra':
+        return 'Ultra';
+      case 'turbo':
+        return 'Turbo';
+      default:
+        return 'Standard';
+    }
+  });
   readonly senderElapsedSeconds = computed(() => Math.floor(this.sender.elapsedMilliseconds() / 1000));
   readonly receiverElapsedSeconds = computed(() => Math.floor(this.receiver.elapsedMilliseconds() / 1000));
   readonly canPasteClipboard = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText;
@@ -120,12 +142,31 @@ export class OpticalShare implements OnInit, OnDestroy {
   private readonly pendingTransfer = inject(PendingTransferService);
   private copyFeedbackTimer: number | null = null;
   private previewCopyTimer: number | null = null;
+  private customPatternSizeSelected = false;
+  private wakeLock: WakeLockSentinelLike | null = null;
+  private wakeLockAcquisition: Promise<void> | null = null;
+  private keepScreenOnRequested = false;
+  private visibilityListenerAttached = false;
+  private readonly handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.keepScreenOnRequested) {
+      void this.acquireWakeLock();
+    }
+  };
 
   constructor() {
     effect(() => {
       if (this.receiver.status() === 'complete' && this.receiver.result()) {
         void this.loadTextPreviewIfApplicable();
       }
+    });
+    effect(() => {
+      const receiverStatus = this.receiver.status();
+      const shouldKeepScreenOn =
+        this.cameraActive() ||
+        receiverStatus === 'receiving' ||
+        receiverStatus === 'decrypting' ||
+        this.sending();
+      this.setKeepScreenOn(shouldKeepScreenOn);
     });
   }
 
@@ -333,6 +374,7 @@ export class OpticalShare implements OnInit, OnDestroy {
     }
 
     try {
+      this.setKeepScreenOn(true);
       this.receiver.start(this.receiverPassphrase());
       this.cameraStream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -516,6 +558,9 @@ export class OpticalShare implements OnInit, OnDestroy {
       return;
     }
     this.gridDensity.set(density);
+    if (!this.customPatternSizeSelected) {
+      this.fullscreenPatternSize.set(density === 'ultra' ? 'medium' : 'small');
+    }
     const status = this.sender.status();
     if ((status === 'ready' || status === 'stopped') && this.canPrepareSend()) {
       void this.prepareTransfer();
@@ -525,6 +570,7 @@ export class OpticalShare implements OnInit, OnDestroy {
   onFullscreenSizeChange(event: Event): void {
     const value = (event.target as HTMLSelectElement).value;
     if (value === 'small' || value === 'medium' || value === 'large') {
+      this.customPatternSizeSelected = true;
       this.fullscreenPatternSize.set(value);
     }
   }
@@ -582,9 +628,71 @@ export class OpticalShare implements OnInit, OnDestroy {
     if (this.previewCopyTimer !== null) {
       window.clearTimeout(this.previewCopyTimer);
     }
+    if (this.visibilityListenerAttached && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityListenerAttached = false;
+    }
+    this.setKeepScreenOn(false);
     this.stopCameraPreview();
     this.sender.dispose();
     this.receiver.reset();
+  }
+
+  private setKeepScreenOn(active: boolean): void {
+    this.keepScreenOnRequested = active;
+    if (typeof document !== 'undefined') {
+      if (active && !this.visibilityListenerAttached) {
+        document.addEventListener('visibilitychange', this.handleVisibilityChange);
+        this.visibilityListenerAttached = true;
+      } else if (!active && this.visibilityListenerAttached) {
+        document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+        this.visibilityListenerAttached = false;
+      }
+    }
+    if (active) {
+      void this.acquireWakeLock();
+    } else {
+      void this.releaseWakeLock();
+    }
+  }
+
+  private async acquireWakeLock(): Promise<void> {
+    if (!this.keepScreenOnRequested || (this.wakeLock && !this.wakeLock.released)) {
+      return;
+    }
+    if (this.wakeLockAcquisition) {
+      await this.wakeLockAcquisition;
+      return;
+    }
+    const wakeLockApi = typeof navigator !== 'undefined'
+      ? (navigator as unknown as NavigatorWithWakeLock).wakeLock
+      : undefined;
+    if (!wakeLockApi?.request) {
+      return;
+    }
+    this.wakeLockAcquisition = wakeLockApi.request('screen').then(sentinel => {
+      if (!this.keepScreenOnRequested) {
+        void sentinel.release().catch(() => undefined);
+        return;
+      }
+      this.wakeLock = sentinel;
+      sentinel.addEventListener?.('release', () => {
+        if (this.wakeLock === sentinel) {
+          this.wakeLock = null;
+        }
+      });
+    }, () => undefined).finally(() => {
+      this.wakeLockAcquisition = null;
+    });
+    await this.wakeLockAcquisition;
+  }
+
+  private async releaseWakeLock(): Promise<void> {
+    const current = this.wakeLock;
+    this.wakeLock = null;
+    if (current) {
+      await current.release().catch(() => undefined);
+    }
   }
 
   formatBytes(bytes: number): string {

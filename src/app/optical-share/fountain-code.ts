@@ -114,6 +114,7 @@ export class FountainDecoder {
       this.pending.push({ index: sequence, value: payload.slice() });
       this.propagate();
       this.acceptedCount++;
+      this.maybeSolveWithGaussian();
       return true;
     }
 
@@ -131,29 +132,34 @@ export class FountainDecoder {
     if (variables.size === 0) {
       return false;
     }
-    const equation = { variables, value };
-    this.equations.add(equation);
-    for (const index of variables) {
-      let linked = this.adjacency.get(index);
-      if (!linked) {
-        linked = new Set<Equation>();
-        this.adjacency.set(index, linked);
-      }
-      linked.add(equation);
-    }
     this.acceptedCount++;
     if (variables.size === 1) {
       const [index] = variables;
       this.pending.push({ index, value });
+      this.propagate();
+    } else {
+      const equation = { variables, value };
+      this.equations.add(equation);
+      for (const index of variables) {
+        let linked = this.adjacency.get(index);
+        if (!linked) {
+          linked = new Set<Equation>();
+          this.adjacency.set(index, linked);
+        }
+        linked.add(equation);
+      }
     }
-    this.propagate();
+    this.maybeSolveWithGaussian();
+    return true;
+  }
+
+  private maybeSolveWithGaussian(): void {
     const remaining = this.sourceCount - this.recoveredCount;
-    if (remaining > 0 && remaining <= 192 && this.equations.size >= 2 &&
+    if (remaining > 0 && remaining <= MAX_GAUSSIAN_VARIABLES && this.equations.size >= 2 &&
         ((remaining <= 24 && this.equations.size % 2 === 0) ||
          (this.equations.size >= remaining && this.equations.size % 8 === 0))) {
       this.solveRemainingWithGaussian();
     }
-    return true;
   }
 
   assemble(length: number): Uint8Array {
@@ -195,7 +201,7 @@ export class FountainDecoder {
       if (this.source[index]) {
         continue;
       }
-      const solvedSymbol = value.slice();
+      const solvedSymbol = value;
       this.source[index] = solvedSymbol;
       this.recoveredCount++;
       this._recoveredBytes += solvedSymbol.length;
@@ -204,8 +210,7 @@ export class FountainDecoder {
         continue;
       }
       this.adjacency.delete(index);
-      for (const equation of Array.from(linked)) {
-        linked.delete(equation);
+      for (const equation of linked) {
         if (!equation.variables.delete(index)) {
           continue;
         }
@@ -213,6 +218,7 @@ export class FountainDecoder {
         if (equation.variables.size === 1) {
           const [next] = equation.variables;
           this.equations.delete(equation);
+          this.adjacency.get(next)?.delete(equation);
           this.pending.push({ index: next, value: equation.value });
         } else if (equation.variables.size === 0) {
           this.equations.delete(equation);
@@ -225,7 +231,7 @@ export class FountainDecoder {
 
   private solveRemainingWithGaussian(): void {
     const remaining = this.sourceCount - this.recoveredCount;
-    if (remaining <= 0 || remaining > 192 || this.equations.size < 2) {
+    if (remaining <= 0 || remaining > MAX_GAUSSIAN_VARIABLES || this.equations.size < 2) {
       return;
     }
 
@@ -238,7 +244,7 @@ export class FountainDecoder {
       }
     }
     const numVars = missingIndices.length;
-    if (numVars === 0 || numVars > 192) {
+    if (numVars === 0 || numVars > MAX_GAUSSIAN_VARIABLES) {
       return;
     }
 
@@ -262,20 +268,28 @@ export class FountainDecoder {
       }
 
       const val = eq.value.slice();
-      for (let c = 0; c < numVars; c++) {
-        if (((bits[c >>> 5] >>> (c & 31)) & 1) !== 0 && pivotBits[c] !== null) {
-          const pBits = pivotBits[c]!;
-          for (let w = 0; w < words; w++) {
-            bits[w] ^= pBits[w];
+      for (let w = 0; w < words; w++) {
+        let word = bits[w];
+        while (word !== 0) {
+          const lsb = word & -word;
+          const bit = 31 - Math.clz32(lsb);
+          const c = (w << 5) + bit;
+          if (pivotBits[c] !== null) {
+            const pBits = pivotBits[c]!;
+            for (let k = 0; k < words; k++) {
+              bits[k] ^= pBits[k];
+            }
+            xorInto(val, pivotValues[c]!);
           }
-          xorInto(val, pivotValues[c]!);
+          word ^= lsb;
         }
       }
 
       let pivotCol = -1;
-      for (let c = 0; c < numVars; c++) {
-        if (((bits[c >>> 5] >>> (c & 31)) & 1) !== 0) {
-          pivotCol = c;
+      for (let w = 0; w < words; w++) {
+        const word = bits[w];
+        if (word !== 0) {
+          pivotCol = (w << 5) + (31 - Math.clz32(word & -word));
           break;
         }
       }
@@ -283,9 +297,11 @@ export class FountainDecoder {
         continue;
       }
 
+      const pivotWordIdx = pivotCol >>> 5;
+      const pivotMask = 1 << (pivotCol & 31);
       for (let q = 0; q < numVars; q++) {
         const qBits = pivotBits[q];
-        if (qBits !== null && ((qBits[pivotCol >>> 5] >>> (pivotCol & 31)) & 1) !== 0) {
+        if (qBits !== null && (qBits[pivotWordIdx] & pivotMask) !== 0) {
           for (let w = 0; w < words; w++) {
             qBits[w] ^= bits[w];
           }
@@ -361,6 +377,8 @@ function sampleNeighbors(sourceCount: number, baseSeed: number, sequence: number
   }
   return Array.from(selected);
 }
+
+const MAX_GAUSSIAN_VARIABLES = 256;
 
 function distribution(sourceCount: number): Float64Array {
   const existing = DISTRIBUTION_CACHE.get(sourceCount);
