@@ -1,5 +1,6 @@
 import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
+import { CameraColorProcessor } from './camera-color-processor';
 import { CameraFrameProcessor } from './camera-frame-processor';
 import {
   applyHardwareZoom,
@@ -15,15 +16,17 @@ import {
   safeFilename,
 } from './optical-helpers';
 import { OpticalGridDensity } from './optical-frame';
+import { OpticalColorDensity } from './optical-color-frame';
 import { MAX_TRANSFER_SIZE } from './optical-protocol';
 import { ReceiverManager } from './receiver-manager';
-import { SenderFrameRate, TransmissionManager } from './transmission-manager';
+import { OpticalTransmissionDensity, SenderFrameRate, TransmissionManager } from './transmission-manager';
 import { PendingTransferService } from '../shared/pending-transfer.service';
 
 export type FullscreenPatternSize = 'small' | 'medium' | 'large';
 export type FullscreenBackground = 'gray' | 'black' | 'light';
 export type OpticalViewMode = 'send' | 'receive' | 'split';
 export type SendInputKind = 'file' | 'note';
+export type OpticalSignalMode = 'bw' | 'color';
 
 interface WakeLockSentinelLike {
   readonly released?: boolean;
@@ -65,7 +68,10 @@ export class OpticalShare implements OnInit, OnDestroy {
   readonly cameraExpanded = signal(false);
   readonly focusLocked = signal(false);
 
-  readonly gridDensity = signal<OpticalGridDensity>('turbo');
+  readonly gridDensity = signal<OpticalTransmissionDensity>('turbo');
+  readonly receiveMode = signal<OpticalSignalMode>('bw');
+  readonly sendSignalMode = computed<OpticalSignalMode>(() => isColorDensity(this.gridDensity()) ? 'color' : 'bw');
+  readonly frameRateOptions: ReadonlyArray<SenderFrameRate> = [12, 15, 20, 24, 30];
   readonly fullscreenPatternSize = signal<FullscreenPatternSize>('small');
   readonly fullscreenBackground = signal<FullscreenBackground>('gray');
   readonly errorMessage = signal('');
@@ -85,12 +91,18 @@ export class OpticalShare implements OnInit, OnDestroy {
   readonly sending = computed(() => this.sender.status() === 'sending');
   readonly gridDensityLabel = computed(() => {
     switch (this.gridDensity()) {
+      case 'max':
+        return 'Max RGB';
+      case 'mega':
+        return 'Mega RGB';
+      case 'hyper':
+        return 'Hyper RGB';
       case 'ultra':
-        return 'Ultra';
+        return 'Ultra B/W';
       case 'turbo':
-        return 'Turbo';
+        return 'Turbo B/W';
       default:
-        return 'Standard';
+        return 'Standard B/W';
     }
   });
   readonly senderElapsedSeconds = computed(() => Math.floor(this.sender.elapsedMilliseconds() / 1000));
@@ -139,10 +151,13 @@ export class OpticalShare implements OnInit, OnDestroy {
 
   private cameraStream: MediaStream | null = null;
   private readonly cameraProcessor = inject(CameraFrameProcessor);
+  private readonly colorProcessor = inject(CameraColorProcessor);
   private readonly pendingTransfer = inject(PendingTransferService);
   private copyFeedbackTimer: number | null = null;
   private previewCopyTimer: number | null = null;
   private customPatternSizeSelected = false;
+  private lastBwDensity: OpticalGridDensity = 'turbo';
+  private lastColorDensity: OpticalColorDensity = 'hyper';
   private wakeLock: WakeLockSentinelLike | null = null;
   private wakeLockAcquisition: Promise<void> | null = null;
   private keepScreenOnRequested = false;
@@ -381,25 +396,25 @@ export class OpticalShare implements OnInit, OnDestroy {
         video: {
           facingMode: { ideal: 'environment' },
           aspectRatio: { ideal: 4 / 3 },
-          width: { ideal: 960 },
-          height: { ideal: 720 },
+          width: { ideal: 1280 },
+          height: { ideal: 960 },
           frameRate: { ideal: 30 },
         },
       });
       this.cameraActive.set(true);
       this.cameraZoom.set(1);
       this.previewZoomScale.set(1);
-      this.cameraProcessor.setDigitalZoom(1);
+      this.activeCameraProcessor().setDigitalZoom(1);
       this.focusLocked.set(false);
       const videoTrack = this.cameraStream.getVideoTracks()[0];
       if (videoTrack) {
         try {
           const enabled = await requestContinuousAutofocus(videoTrack);
           this.cameraFocusHint.set(enabled
-            ? 'Continuous autofocus enabled. Keep corners sharp; tap Focus or Lock AF if needed.'
-            : 'Camera lacks continuous-focus controls. Adjust distance until corners look crisp.');
+            ? ''
+            : 'Adjust distance slightly until corner markers look crisp.');
         } catch {
-          this.cameraFocusHint.set('Continuous autofocus could not be enabled. Adjust distance until corners look crisp.');
+          this.cameraFocusHint.set('Adjust distance slightly until corner markers look crisp.');
         }
       }
       const video = this.cameraVideo?.nativeElement;
@@ -408,21 +423,7 @@ export class OpticalShare implements OnInit, OnDestroy {
       }
       video.srcObject = this.cameraStream;
       await video.play();
-      this.cameraProcessor.start(
-        video,
-        frame => {
-          this.receiver.acceptFrame(frame);
-          const status = this.receiver.status();
-          if (status === 'decrypting' || status === 'complete' || status === 'error') {
-            this.stopCameraPreview(false);
-          }
-          if (status === 'complete') {
-            void this.loadTextPreviewIfApplicable();
-          }
-        },
-        message => this.errorMessage.set(message),
-        () => this.receiver.recordScannedFrame(),
-      );
+      this.startActiveProcessor(video);
     } catch (error) {
       this.stopCameraPreview();
       this.receiver.stop();
@@ -434,6 +435,7 @@ export class OpticalShare implements OnInit, OnDestroy {
 
   stopCameraPreview(stopReceiver = true): void {
     this.cameraProcessor.stop();
+    this.colorProcessor.stop();
     this.cameraStream?.getTracks().forEach(track => track.stop());
     this.cameraStream = null;
     this.cameraActive.set(false);
@@ -458,7 +460,7 @@ export class OpticalShare implements OnInit, OnDestroy {
       try {
         const hardwareApplied = await applyHardwareZoom(track, factor);
         if (hardwareApplied) {
-          this.cameraProcessor.setDigitalZoom(1);
+          this.activeCameraProcessor().setDigitalZoom(1);
           this.previewZoomScale.set(1);
           return;
         }
@@ -466,7 +468,7 @@ export class OpticalShare implements OnInit, OnDestroy {
         // Fall back to center ROI crop zoom when hardware zoom constraint fails.
       }
     }
-    this.cameraProcessor.setDigitalZoom(factor);
+    this.activeCameraProcessor().setDigitalZoom(factor);
     this.previewZoomScale.set(factor);
   }
 
@@ -549,21 +551,92 @@ export class OpticalShare implements OnInit, OnDestroy {
   onFrameRateChange(event: Event): void {
     const value = Number((event.target as HTMLSelectElement).value);
     if (value === 12 || value === 15 || value === 20 || value === 24 || value === 30) {
-      this.sender.setFrameRate(value as SenderFrameRate);
+      this.setFrameRateValue(value as SenderFrameRate);
     }
   }
 
-  onGridDensityChange(density: OpticalGridDensity): void {
+  setFrameRateValue(fps: SenderFrameRate): void {
+    this.sender.setFrameRate(fps);
+  }
+
+  onSendSignalModeChange(mode: OpticalSignalMode): void {
+    if (this.sendSignalMode() === mode || this.sending()) {
+      return;
+    }
+    const current = this.gridDensity();
+    if (mode === 'color') {
+      if (!isColorDensity(current)) {
+        this.lastBwDensity = current;
+      }
+      this.onGridDensityChange(this.lastColorDensity);
+    } else {
+      if (isColorDensity(current)) {
+        this.lastColorDensity = current;
+      }
+      this.onGridDensityChange(this.lastBwDensity);
+    }
+  }
+
+  onReceiveModeChange(mode: OpticalSignalMode): void {
+    if (this.receiveMode() === mode) {
+      return;
+    }
+    const video = this.cameraVideo?.nativeElement;
+    const status = this.receiver.status();
+    const canSwap = this.cameraActive() && video && (status === 'scanning' || status === 'receiving');
+    this.cameraProcessor.stop();
+    this.colorProcessor.stop();
+    this.receiveMode.set(mode);
+    if (canSwap && video) {
+      this.activeCameraProcessor().setDigitalZoom(this.previewZoomScale());
+      this.startActiveProcessor(video);
+    }
+  }
+
+  onGridDensityChange(density: OpticalTransmissionDensity): void {
     if (this.gridDensity() === density || this.sending()) {
       return;
     }
+    if (isColorDensity(density)) {
+      this.lastColorDensity = density;
+    } else {
+      this.lastBwDensity = density;
+    }
     this.gridDensity.set(density);
     if (!this.customPatternSizeSelected) {
-      this.fullscreenPatternSize.set(density === 'ultra' ? 'medium' : 'small');
+      this.fullscreenPatternSize.set(
+        density === 'ultra' || density === 'hyper' || density === 'mega' || density === 'max' ? 'medium' : 'small',
+      );
     }
     const status = this.sender.status();
     if ((status === 'ready' || status === 'stopped') && this.canPrepareSend()) {
       void this.prepareTransfer();
+    }
+  }
+
+  private activeCameraProcessor(): CameraFrameProcessor | CameraColorProcessor {
+    return this.receiveMode() === 'color' ? this.colorProcessor : this.cameraProcessor;
+  }
+
+  private startActiveProcessor(video: HTMLVideoElement): void {
+    this.cameraProcessor.stop();
+    this.colorProcessor.stop();
+    const onFrame = (frame: { frameId: number; payload: Uint8Array }): void => {
+      this.receiver.acceptFrame(frame);
+      const status = this.receiver.status();
+      if (status === 'decrypting' || status === 'complete' || status === 'error') {
+        this.stopCameraPreview(false);
+      }
+      if (status === 'complete') {
+        void this.loadTextPreviewIfApplicable();
+      }
+    };
+    const onError = (message: string): void => this.errorMessage.set(message);
+    const onProcessed = (): void => this.receiver.recordScannedFrame();
+    if (this.receiveMode() === 'color') {
+      this.colorProcessor.start(video, onFrame, onError, onProcessed, () => this.onReceiveModeChange('bw'));
+    } else {
+      this.cameraProcessor.start(video, onFrame, onError, onProcessed, () => this.onReceiveModeChange('color'));
     }
   }
 
@@ -774,4 +847,8 @@ export class OpticalShare implements OnInit, OnDestroy {
       });
     }
   }
+}
+
+function isColorDensity(density: OpticalTransmissionDensity): density is OpticalColorDensity {
+  return density === 'hyper' || density === 'mega' || density === 'max';
 }

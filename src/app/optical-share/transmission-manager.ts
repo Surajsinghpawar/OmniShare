@@ -1,6 +1,13 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { FountainEncoder } from './fountain-code';
 import {
+  HYPER_SYMBOL_SIZE,
+  MAX_COLOR_SYMBOL_SIZE,
+  MEGA_SYMBOL_SIZE,
+  OpticalColorDensity,
+  renderColorFrame,
+} from './optical-color-frame';
+import {
   OpticalGridDensity,
   TURBO_SYMBOL_SIZE,
   ULTRA_SYMBOL_SIZE,
@@ -16,6 +23,8 @@ import {
 } from './optical-protocol';
 import { TransferWorkerService } from './transfer-worker.service';
 
+export type OpticalTransmissionDensity = OpticalGridDensity | OpticalColorDensity;
+
 export type SenderStatus = 'idle' | 'preparing' | 'ready' | 'sending' | 'stopped' | 'error';
 
 export type SenderFrameRate = 12 | 15 | 20 | 24 | 30;
@@ -23,13 +32,13 @@ export type SenderFrameRate = 12 | 15 | 20 | 24 | 30;
 const DEFAULT_SENDER_FPS: SenderFrameRate = 24;
 const STARTUP_HEADER_INTERVAL_FRAMES = 8;
 const STARTUP_WINDOW_FRAMES = 32;
-const STEADY_HEADER_INTERVAL_FRAMES = 36;
+const STEADY_HEADER_INTERVAL_FRAMES = 20;
 
 @Injectable({ providedIn: 'root' })
 export class TransmissionManager {
   readonly status = signal<SenderStatus>('idle');
   readonly frameRate = signal<SenderFrameRate>(DEFAULT_SENDER_FPS);
-  readonly gridDensity = signal<OpticalGridDensity>('standard');
+  readonly gridDensity = signal<OpticalTransmissionDensity>('standard');
   readonly manifest = signal<TransferManifest | null>(null);
   readonly phase = signal('');
   readonly framesSent = signal(0);
@@ -63,12 +72,13 @@ export class TransmissionManager {
   private dataSequence = 0;
   private headerPacketIndex = 0;
   private repairStride = 1;
+  private startupBurstRemaining = 0;
   private startedAt = 0;
   private preparationGeneration = 0;
 
   constructor(private readonly transferWorker: TransferWorkerService) {}
 
-  async prepare(file: File, passphrase: string, density: OpticalGridDensity = 'standard'): Promise<void> {
+  async prepare(file: File, passphrase: string, density: OpticalTransmissionDensity = 'standard'): Promise<void> {
     this.stop();
     this.clearPrepared();
     this.gridDensity.set(density);
@@ -126,6 +136,10 @@ export class TransmissionManager {
     if (this.status() === 'sending') {
       return;
     }
+    if (this.frameSequence >= STARTUP_WINDOW_FRAMES) {
+      this.startupBurstRemaining = STARTUP_WINDOW_FRAMES;
+      this.headerPacketIndex = 0;
+    }
     this.status.set('sending');
     this.startedAt = performance.now();
     this.nextFrameTime = 0;
@@ -179,6 +193,7 @@ export class TransmissionManager {
     this.dataSequence = 0;
     this.headerPacketIndex = 0;
     this.repairStride = 1;
+    this.startupBurstRemaining = 0;
     this.phase.set('');
     this.errorMessage.set('');
     this.status.set('idle');
@@ -198,18 +213,24 @@ export class TransmissionManager {
     }
 
     let packet: Uint8Array;
-    if (isHeaderFrame(this.frameSequence)) {
+    const headerDue = this.startupBurstRemaining > 0
+      ? this.startupBurstRemaining % STARTUP_HEADER_INTERVAL_FRAMES === 0
+      : isHeaderFrame(this.frameSequence);
+    if (this.startupBurstRemaining > 0) {
+      this.startupBurstRemaining--;
+    }
+    if (headerDue) {
       packet = this.headerPackets[this.headerPacketIndex % this.headerPackets.length];
       this.headerPacketIndex++;
     } else {
       let sequence = this.dataSequence;
       if (sequence >= manifest.sourcePacketCount) {
         const repairStep = sequence - manifest.sourcePacketCount;
-        if (repairStep % 5 === 0) {
-          const systematicIndex = Math.floor(repairStep / 5);
+        if (repairStep % 3 === 0) {
+          const systematicIndex = Math.floor(repairStep / 3);
           sequence = (systematicIndex * this.repairStride) % manifest.sourcePacketCount;
         } else {
-          const fountainIndex = repairStep - 1 - Math.floor(repairStep / 5);
+          const fountainIndex = repairStep - 1 - Math.floor(repairStep / 3);
           sequence = manifest.sourcePacketCount + fountainIndex;
         }
       }
@@ -228,13 +249,23 @@ export class TransmissionManager {
       this.dataSequence++;
     }
     const renderDensity = densityFromSymbolSize(manifest.symbolSize);
-    renderOpticalFrame(canvas, packet, this.frameSequence, renderDensity);
+    if (renderDensity === 'hyper' || renderDensity === 'mega' || renderDensity === 'max') {
+      renderColorFrame(canvas, packet, this.frameSequence, renderDensity);
+    } else {
+      renderOpticalFrame(canvas, packet, this.frameSequence, renderDensity);
+    }
     this.frameSequence = (this.frameSequence + 1) >>> 0;
   }
 }
 
-function symbolSizeForDensity(density: OpticalGridDensity): number {
+function symbolSizeForDensity(density: OpticalTransmissionDensity): number {
   switch (density) {
+    case 'max':
+      return MAX_COLOR_SYMBOL_SIZE;
+    case 'mega':
+      return MEGA_SYMBOL_SIZE;
+    case 'hyper':
+      return HYPER_SYMBOL_SIZE;
     case 'ultra':
       return ULTRA_SYMBOL_SIZE;
     case 'turbo':
@@ -244,7 +275,16 @@ function symbolSizeForDensity(density: OpticalGridDensity): number {
   }
 }
 
-function densityFromSymbolSize(symbolSize: number): OpticalGridDensity {
+function densityFromSymbolSize(symbolSize: number): OpticalTransmissionDensity {
+  if (symbolSize >= MAX_COLOR_SYMBOL_SIZE) {
+    return 'max';
+  }
+  if (symbolSize >= MEGA_SYMBOL_SIZE) {
+    return 'mega';
+  }
+  if (symbolSize >= HYPER_SYMBOL_SIZE) {
+    return 'hyper';
+  }
   if (symbolSize >= ULTRA_SYMBOL_SIZE) {
     return 'ultra';
   }

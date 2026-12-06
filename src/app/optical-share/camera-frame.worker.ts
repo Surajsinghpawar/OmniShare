@@ -20,6 +20,8 @@ self.addEventListener('message', event => {
         { processed: true, frameId: frame.frameId, payload: payloadBuffer },
         { transfer: [payloadBuffer] },
       );
+    } else if (decoder.consumeColorSignalDetected()) {
+      self.postMessage({ processed: true, colorSignalDetected: true });
     } else {
       self.postMessage({ processed: true });
     }

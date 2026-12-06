@@ -207,6 +207,21 @@ interface AnchorSample {
   readonly threshold: number;
 }
 
+const COLOR_144_AUTO_PROFILE = createGridProfile('standard', 144, 108, 1152, 864, 4648, [
+  { x: 65, y: 1, size: 2, white: false },
+  { x: 72, y: 1, size: 2, white: true },
+  { x: 141, y: 49, size: 2, white: false },
+  { x: 141, y: 56, size: 2, white: true },
+  { x: 65, y: 105, size: 2, white: false },
+  { x: 72, y: 105, size: 2, white: true },
+  { x: 1, y: 49, size: 2, white: true },
+  { x: 1, y: 56, size: 2, white: false },
+  { x: 68, y: 53, size: 2, white: false },
+  { x: 73, y: 53, size: 2, white: true },
+]);
+
+let colorSignalDetectedInPass = false;
+
 export class OpticalFrameDecoder {
   private lastCorners: FinderCandidate[] | null = null;
   private cornerVelocity: Array<{ dx: number; dy: number }> | null = null;
@@ -216,8 +231,17 @@ export class OpticalFrameDecoder {
   private missCount = 0;
   private trackedMissStreak = 0;
   private decodeCount = 0;
+  private colorSignalDetected = false;
+
+  consumeColorSignalDetected(): boolean {
+    const detected = this.colorSignalDetected;
+    this.colorSignalDetected = false;
+    return detected;
+  }
 
   decode(image: OpticalPixelImage): DecodedOpticalFrame | null {
+    colorSignalDetectedInPass = false;
+    this.colorSignalDetected = false;
     if (image.width < 32 || image.height < 32) {
       return null;
     }
@@ -258,6 +282,9 @@ export class OpticalFrameDecoder {
         return tracked.frame;
       }
       if (tracked.stillAligned && this.trackedMissStreak < 12) {
+        if (colorSignalDetectedInPass) {
+          this.colorSignalDetected = true;
+        }
         this.lastCorners = tracked.corners;
         this.cornerVelocity = null;
         this.trackedMissStreak++;
@@ -272,7 +299,18 @@ export class OpticalFrameDecoder {
     const grayscale = this.grayscaleBuffer;
 
     const allowFullResFallback = Math.max(image.width, image.height) < 900 || this.missCount % 2 === 0;
-    const detected = detectAndDecode(grayscale, image.width, image.height, !allowFullResFallback, this.lastProfile, this.lastRadialK);
+    const detected = detectAndDecode(
+      grayscale,
+      image.width,
+      image.height,
+      !allowFullResFallback,
+      this.lastProfile,
+      this.lastRadialK,
+      this.missCount % 2 === 1,
+    );
+    if (!detected && colorSignalDetectedInPass) {
+      this.colorSignalDetected = true;
+    }
     if (detected) {
       this.cornerVelocity = this.lastCorners
         ? updateCornerVelocity(this.lastCorners, detected.corners, this.cornerVelocity)
@@ -1159,6 +1197,9 @@ function tryCandidateQuads(
       if (decoded) {
         return { corners: oriented.corners, frame: decoded.frame, profile, radialK: decoded.radialK };
       }
+      if (colorSignalDetectedInPass) {
+        return null;
+      }
       if (attempts >= maxAttempts) {
         return null;
       }
@@ -1176,6 +1217,7 @@ function detectAndDecode(
   fastOnly = false,
   preferredProfile: GridProfile = PROFILES.standard,
   preferredRadialK = 0,
+  checkMaxColorAuto = false,
 ): { corners: FinderCandidate[]; frame: DecodedOpticalFrame; profile: GridProfile; radialK: number } | null {
   const profiles: GridProfile[] = [preferredProfile];
   for (const candidate of ALL_PROFILES) {
@@ -1196,7 +1238,11 @@ function detectAndDecode(
   }
 
   const fullCandidates = findFinderCandidates(grayscale, width, height, false);
-  return tryCandidateQuads(grayscale, width, height, fullCandidates, profiles, preferredRadialK);
+  const result = tryCandidateQuads(grayscale, width, height, fullCandidates, profiles, preferredRadialK);
+  if (!result && !colorSignalDetectedInPass && checkMaxColorAuto) {
+    tryCandidateQuads(grayscale, width, height, fullCandidates, [COLOR_144_AUTO_PROFILE], preferredRadialK);
+  }
+  return result;
 }
 
 function tryTrackedCorners(
@@ -1520,6 +1566,9 @@ function decodeWithRadialSearch(
     if (initial) {
       return { frame: initial, radialK: initialRadialK };
     }
+    if (colorSignalDetectedInPass) {
+      return null;
+    }
   }
   for (const radialK of RADIAL_PROBE_VALUES) {
     if (radialK === initialRadialK) {
@@ -1528,6 +1577,9 @@ function decodeWithRadialSearch(
     const frame = decodeWithTransform(grayscale, width, height, transform, profile, radialK);
     if (frame) {
       return { frame, radialK };
+    }
+    if (colorSignalDetectedInPass) {
+      return null;
     }
   }
   return null;
@@ -1551,7 +1603,13 @@ function decodeWithTransform(
   applyWhiteningBytes(headerEncoded, 0);
 
   const headerRaw = rsDecode(headerEncoded, FRAME_HEADER_NSYM);
-  if (!headerRaw || headerRaw[0] !== FRAME_MAGIC[0] || headerRaw[1] !== FRAME_MAGIC[1]) {
+  if (!headerRaw) {
+    return null;
+  }
+  if (headerRaw[0] !== FRAME_MAGIC[0] || headerRaw[1] !== FRAME_MAGIC[1]) {
+    if (headerRaw[0] === 0x4f && (headerRaw[1] === 0x42 || headerRaw[1] === 0x43)) {
+      colorSignalDetectedInPass = true;
+    }
     return null;
   }
   const headerView = new DataView(headerRaw.buffer);

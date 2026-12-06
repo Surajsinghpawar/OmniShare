@@ -7,7 +7,7 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 export const PROTOCOL_VERSION = 1;
 export const SYMBOL_SIZE = 832;
-export const MAX_SYMBOL_SIZE = 2048;
+export const MAX_SYMBOL_SIZE = 8192;
 export const PACKET_TYPE_HEADER = 0;
 export const PACKET_TYPE_SYMBOL = 1;
 export const PBKDF2_ITERATIONS = 310_000;

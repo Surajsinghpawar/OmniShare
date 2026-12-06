@@ -80,6 +80,10 @@ export class FountainDecoder {
     return this.acceptedCount;
   }
 
+  get bufferedEquationsCount(): number {
+    return this.equations.size;
+  }
+
   get recoveredBytes(): number {
     return this._recoveredBytes;
   }

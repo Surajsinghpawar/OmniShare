@@ -25,12 +25,23 @@ export class ReceiverManager {
   readonly packetsReceived = signal(0);
   readonly invalidPackets = signal(0);
   readonly recoveredPackets = signal(0);
-  readonly elapsedMilliseconds = signal(0);
-  readonly scanFps = computed(() => {
-    const seconds = this.elapsedMilliseconds() / 1000;
-    const scanned = this.framesScanned();
-    return seconds >= 1 && scanned > 1 ? Math.round((scanned / seconds) * 10) / 10 : null;
+  readonly bufferedEquations = signal(0);
+  readonly effectivePackets = computed(() => {
+    const manifest = this.manifest();
+    if (!manifest) {
+      return 0;
+    }
+    if (this.status() === 'decrypting' || this.status() === 'complete' ||
+        this.recoveredPackets() >= manifest.sourcePacketCount) {
+      return manifest.sourcePacketCount;
+    }
+    return Math.min(
+      manifest.sourcePacketCount - 1,
+      this.recoveredPackets() + Math.floor(this.bufferedEquations() * 0.92),
+    );
   });
+  readonly elapsedMilliseconds = signal(0);
+  readonly scanFps = signal<number | null>(null);
   readonly throughputKbps = computed(() => {
     const started = this.receivingStartedAt || this.startedAt;
     const seconds = Math.max(0, this.elapsedMilliseconds() - (this.receivingStartedAt ? (this.receivingStartedAt - this.startedAt) : 0)) / 1000;
@@ -41,7 +52,7 @@ export class ReceiverManager {
   });
   readonly recoveryPercent = computed(() => {
     const manifest = this.manifest();
-    return manifest ? Math.min(100, this.recoveredPackets() / manifest.sourcePacketCount * 100) : 0;
+    return manifest ? Math.min(100, this.effectivePackets() / manifest.sourcePacketCount * 100) : 0;
   });
   readonly missingRanges = computed(() => {
     this.recoveredPackets();
@@ -65,6 +76,7 @@ export class ReceiverManager {
   private lastScanningTransmissionId: Uint8Array | null = null;
   private decoder: FountainDecoder | null = null;
   private passphrase = '';
+  private readonly recentScanTimestamps: number[] = [];
   private startedAt = 0;
   private receivingStartedAt = 0;
   private generation = 0;
@@ -128,6 +140,7 @@ export class ReceiverManager {
                packet.payload.length === manifest.symbolSize && this.decoder?.accept(packet.sequence, packet.payload)) {
       this.packetsReceived.update(count => count + 1);
       this.recoveredPackets.set(this.decoder.recoveredCountValue);
+      this.bufferedEquations.set(this.decoder.bufferedEquationsCount);
       if (this.decoder.isComplete) {
         void this.finish();
       }
@@ -135,7 +148,20 @@ export class ReceiverManager {
   }
 
   recordScannedFrame(): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.framesScanned.update(count => count + 1);
+    this.recentScanTimestamps.push(now);
+    const windowStart = now - 2000;
+    while (this.recentScanTimestamps.length > 2 && this.recentScanTimestamps[0] < windowStart) {
+      this.recentScanTimestamps.shift();
+    }
+    const spanMs = this.recentScanTimestamps.length >= 4
+      ? now - this.recentScanTimestamps[0]
+      : 0;
+    if (spanMs >= 350) {
+      const fps = ((this.recentScanTimestamps.length - 1) * 1000) / spanMs;
+      this.scanFps.set(Math.round(fps * 10) / 10);
+    }
     if (this.status() === 'scanning' || this.status() === 'receiving') {
       this.elapsedMilliseconds.set(Date.now() - this.startedAt);
     }
@@ -167,10 +193,15 @@ export class ReceiverManager {
     this.packetsReceived.set(0);
     this.invalidPackets.set(0);
     this.recoveredPackets.set(0);
+    this.bufferedEquations.set(0);
     this.elapsedMilliseconds.set(0);
+    this.scanFps.set(null);
+    this.recentScanTimestamps.length = 0;
     this.errorMessage.set('');
     this.startedAt = Date.now();
     this.receivingStartedAt = 0;
+    this.status.set('idle');
+    this.phase.set('Point the camera at the sender screen.');
   }
 
   private acceptHeaderPacket(packet: ReturnType<typeof decodePacket>): void {
@@ -253,6 +284,7 @@ export class ReceiverManager {
         : 'application/octet-stream';
       this.result.set(new Blob([fileBytes.buffer as ArrayBuffer], { type: mimeType }));
       this.recoveredPackets.set(manifest.sourcePacketCount);
+      this.bufferedEquations.set(0);
       this.elapsedMilliseconds.set(Date.now() - this.startedAt);
       this.status.set('complete');
       this.phase.set('File integrity verified. Ready to save.');

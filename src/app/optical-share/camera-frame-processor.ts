@@ -30,6 +30,7 @@ export class CameraFrameProcessor {
     onFrame: (frame: DecodedOpticalFrame) => void,
     onError: (message: string) => void,
     onProcessed: () => void,
+    onColorSignalDetected?: () => void,
   ): void {
     this.stop();
     this.stopped = false;
@@ -48,6 +49,7 @@ export class CameraFrameProcessor {
             processed?: boolean;
             frameId?: number;
             payload?: ArrayBuffer;
+            colorSignalDetected?: boolean;
             error?: string;
           };
           if (response.error) {
@@ -58,6 +60,8 @@ export class CameraFrameProcessor {
             }
             if (response.frameId !== undefined && response.payload) {
               onFrame({ frameId: response.frameId, payload: new Uint8Array(response.payload) });
+            } else if (response.colorSignalDetected) {
+              onColorSignalDetected?.();
             }
           }
           if (this.pendingCapture && !this.stopped) {
@@ -100,7 +104,7 @@ export class CameraFrameProcessor {
           [image.data.buffer],
         );
       } else {
-        this.processOnMainThread(image, onFrame, onProcessed, onError);
+        this.processOnMainThread(image, onFrame, onProcessed, onError, onColorSignalDetected);
       }
     };
 
@@ -180,12 +184,15 @@ export class CameraFrameProcessor {
     onFrame: (frame: DecodedOpticalFrame) => void,
     onProcessed: () => void,
     onError: (message: string) => void,
+    onColorSignalDetected?: () => void,
   ): void {
     try {
       const frame = this.decoder.decode(image);
       onProcessed();
       if (frame) {
         onFrame(frame);
+      } else if (this.decoder.consumeColorSignalDetected()) {
+        onColorSignalDetected?.();
       }
     } catch (error) {
       onError(error instanceof Error ? error.message : 'Camera frame processing failed.');

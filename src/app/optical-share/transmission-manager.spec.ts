@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PreparedTransfer, TransferWorkerService } from './transfer-worker.service';
 import { TransmissionManager, coprimeStride } from './transmission-manager';
+import { ReceiverManager } from './receiver-manager';
 import { OPTICAL_HEIGHT, OPTICAL_WIDTH } from './optical-frame';
-import { PROTOCOL_VERSION, SYMBOL_SIZE, TransferManifest, encodeManifest } from './optical-protocol';
+import { PACKET_TYPE_HEADER, PACKET_TYPE_SYMBOL, PBKDF2_ITERATIONS, PROTOCOL_VERSION, SYMBOL_SIZE, TransferManifest, encodeManifest, encodePacket } from './optical-protocol';
 
 describe('TransmissionManager', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -157,6 +158,100 @@ describe('TransmissionManager', () => {
       expect(visited.size).toBe(count);
     }
   });
+
+  it('resets receiver back to idle from complete so Receive another restores camera scanning', async () => {
+    const manifest: TransferManifest = {
+      version: PROTOCOL_VERSION,
+      transmissionId: new Uint8Array(16).fill(9),
+      filename: 'done.txt',
+      mimeType: 'text/plain',
+      originalSize: 4,
+      compressedSize: 4,
+      encryptedSize: 20,
+      salt: new Uint8Array(16).fill(1),
+      iv: new Uint8Array(12).fill(2),
+      sha256: new Uint8Array(32).fill(3),
+      symbolSize: SYMBOL_SIZE,
+      sourcePacketCount: 1,
+      pbkdf2Iterations: PBKDF2_ITERATIONS,
+      compressed: false,
+    };
+    const worker = new StubTransferWorker({
+      manifest,
+      manifestBytes: encodeManifest(manifest),
+      encrypted: new Uint8Array(16),
+    });
+    const receiver = new ReceiverManager(worker);
+    receiver.start('test-passphrase');
+    receiver.acceptFrame({
+      frameId: 0,
+      payload: encodePacket({
+        version: PROTOCOL_VERSION,
+        type: PACKET_TYPE_HEADER,
+        transmissionId: manifest.transmissionId,
+        sequence: 0,
+        totalPackets: 1,
+        payload: encodeManifest(manifest),
+      }),
+    });
+    receiver.acceptFrame({
+      frameId: 1,
+      payload: encodePacket({
+        version: PROTOCOL_VERSION,
+        type: PACKET_TYPE_SYMBOL,
+        transmissionId: manifest.transmissionId,
+        sequence: 0,
+        totalPackets: 1,
+        payload: new Uint8Array(SYMBOL_SIZE),
+      }),
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(receiver.status()).toBe('complete');
+    expect(receiver.result()).not.toBeNull();
+
+    receiver.reset();
+    expect(receiver.status()).toBe('idle');
+    expect(receiver.manifest()).toBeNull();
+    expect(receiver.result()).toBeNull();
+    expect(receiver.bufferedEquations()).toBe(0);
+    expect(receiver.scanFps()).toBeNull();
+  });
+
+  it('computes live scanFps over recent scan timestamps without startup drag', () => {
+    let nowMs = 10_000;
+    vi.stubGlobal('performance', { now: () => nowMs });
+    const worker = new StubTransferWorker({
+      manifest: {
+        version: PROTOCOL_VERSION,
+        transmissionId: new Uint8Array(16).fill(1),
+        filename: 'fps.bin',
+        mimeType: 'application/octet-stream',
+        originalSize: 4,
+        compressedSize: 4,
+        encryptedSize: 20,
+        salt: new Uint8Array(16),
+        iv: new Uint8Array(12),
+        sha256: new Uint8Array(32),
+        symbolSize: SYMBOL_SIZE,
+        sourcePacketCount: 1,
+        pbkdf2Iterations: PBKDF2_ITERATIONS,
+        compressed: false,
+      },
+      manifestBytes: new Uint8Array(0),
+      encrypted: new Uint8Array(16),
+    });
+    const receiver = new ReceiverManager(worker);
+    receiver.start('test-passphrase');
+    // Simulate a 3-second camera startup gap followed by steady 25 fps scans
+    nowMs += 3000;
+    for (let i = 0; i < 20; i++) {
+      nowMs += 40;
+      receiver.recordScannedFrame();
+    }
+    expect(receiver.scanFps()).toBe(25);
+    receiver.reset();
+    expect(receiver.scanFps()).toBeNull();
+  });
 });
 
 class StubTransferWorker extends TransferWorkerService {
@@ -170,6 +265,10 @@ class StubTransferWorker extends TransferWorkerService {
     _onPhase: (phase: string) => void,
   ): Promise<PreparedTransfer> {
     return this.prepared;
+  }
+
+  override async decrypt(): Promise<Uint8Array> {
+    return new Uint8Array([1, 2, 3, 4]);
   }
 
   override cancelPending(_kind: 'prepare' | 'decrypt'): void {}
