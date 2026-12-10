@@ -129,6 +129,45 @@ describe('optical transfer protocol', () => {
     expect(repairFrames).toBeLessThan(560);
   });
 
+  it('recovers large 7641-packet transfers with low repair overhead via inactivation decoding', () => {
+    const transmissionId = new Uint8Array(16).map((_, index) => (index * 17 + 3) & 0xff);
+    const totalSymbols = 7641;
+    const symbolSize = 64;
+    const data = Uint8Array.from({ length: totalSymbols * symbolSize }, (_, index) => (index * 31 + 7) & 0xff);
+    const encoder = new FountainEncoder(data, symbolSize, transmissionId);
+    const decoder = new FountainDecoder(totalSymbols, symbolSize, transmissionId);
+
+    // 15% drop on Pass 1 (~1146 missing packets, well above 256)
+    let seed = 0x12345678;
+    const rand = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) / 0x1_0000_0000;
+    };
+    for (let seq = 0; seq < totalSymbols; seq++) {
+      if (rand() >= 0.15) {
+        decoder.accept(seq, encoder.encode(seq).payload);
+      }
+    }
+    let repairFrames = 0;
+    const stride = 4723; // coprime to 7641 near 0.618 * 7641
+    while (!decoder.isComplete && repairFrames < 3200) {
+      if (rand() >= 0.15) {
+        const seq = repairFrames % 3 === 0
+          ? (Math.floor(repairFrames / 3) * stride) % totalSymbols
+          : totalSymbols + (repairFrames - 1 - Math.floor(repairFrames / 3));
+        const symbol = encoder.encode(seq);
+        decoder.accept(symbol.sequence, symbol.payload);
+      }
+      repairFrames++;
+    }
+
+    expect(decoder.isComplete).toBe(true);
+    expect(repairFrames).toBeLessThan(3000);
+    expect(decoder.assemble(data.length)).toEqual(data);
+  }, 15_000);
+
   it('authenticates AES-GCM data and binds additional metadata', async () => {
     const service = new TransferCryptoService();
     const salt = new Uint8Array(16).fill(3);

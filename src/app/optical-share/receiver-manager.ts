@@ -52,7 +52,14 @@ export class ReceiverManager {
   });
   readonly recoveryPercent = computed(() => {
     const manifest = this.manifest();
-    return manifest ? Math.min(100, this.effectivePackets() / manifest.sourcePacketCount * 100) : 0;
+    if (!manifest) {
+      return 0;
+    }
+    if (this.status() === 'decrypting' || this.status() === 'complete' ||
+        this.recoveredPackets() >= manifest.sourcePacketCount) {
+      return 100;
+    }
+    return Math.min(99, (this.effectivePackets() / manifest.sourcePacketCount) * 100);
   });
   readonly missingRanges = computed(() => {
     this.recoveredPackets();

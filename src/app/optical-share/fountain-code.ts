@@ -58,6 +58,7 @@ export class FountainDecoder {
   private recoveredCount = 0;
   private acceptedCount = 0;
   private _recoveredBytes = 0;
+  private nextLargeSolveAtAccepted = 0;
 
   constructor(
     readonly sourceCount: number,
@@ -159,10 +160,21 @@ export class FountainDecoder {
 
   private maybeSolveWithGaussian(): void {
     const remaining = this.sourceCount - this.recoveredCount;
-    if (remaining > 0 && remaining <= MAX_GAUSSIAN_VARIABLES && this.equations.size >= 2 &&
-        ((remaining <= 24 && this.equations.size % 2 === 0) ||
-         (this.equations.size >= remaining && this.equations.size % 8 === 0))) {
-      this.solveRemainingWithGaussian();
+    if (remaining <= 0 || this.equations.size < 2) {
+      return;
+    }
+    if (remaining <= MAX_GAUSSIAN_VARIABLES) {
+      if ((remaining <= 24 && this.equations.size % 2 === 0) ||
+          (this.equations.size >= remaining && this.equations.size % 8 === 0)) {
+        this.solveRemainingWithGaussian();
+      }
+      return;
+    }
+    if (this.equations.size >= remaining && this.acceptedCount >= this.nextLargeSolveAtAccepted) {
+      const deficit = this.solveLargeWithInactivation();
+      if (deficit > 0) {
+        this.nextLargeSolveAtAccepted = this.acceptedCount + Math.max(2, Math.min(64, deficit));
+      }
     }
   }
 
@@ -197,6 +209,7 @@ export class FountainDecoder {
     this.recoveredCount = 0;
     this.acceptedCount = 0;
     this._recoveredBytes = 0;
+    this.nextLargeSolveAtAccepted = 0;
   }
 
   private propagate(): void {
@@ -344,6 +357,333 @@ export class FountainDecoder {
       this.propagate();
     }
   }
+
+  /**
+   * Solves >256 missing symbols via symbolic peeling + inactivation before touching payloads.
+   * Returns 0 when all missing symbols are recovered, or a positive lower bound on the rank deficit.
+   */
+  private solveLargeWithInactivation(): number {
+    const missingIndices: number[] = [];
+    const localOfGlobal = new Map<number, number>();
+    for (let idx = 0; idx < this.sourceCount; idx++) {
+      if (!this.source[idx]) {
+        localOfGlobal.set(idx, missingIndices.length);
+        missingIndices.push(idx);
+      }
+    }
+    const numVars = missingIndices.length;
+    if (numVars === 0 || this.equations.size < numVars) {
+      return Math.max(0, numVars - this.equations.size);
+    }
+
+    const eqList = Array.from(this.equations).sort((a, b) => a.variables.size - b.variables.size);
+    const numEqs = eqList.length;
+    const origEqLocalVars: number[][] = new Array(numEqs);
+    const activeEqVars: Array<Set<number>> = new Array(numEqs);
+    const adj: Array<Set<number>> = Array.from({ length: numVars }, () => new Set<number>());
+    const eqDead = new Uint8Array(numEqs);
+    const varState = new Uint8Array(numVars);
+    const peelQueue: number[] = [];
+
+    for (let e = 0; e < numEqs; e++) {
+      const active = new Set<number>();
+      const local: number[] = [];
+      for (const globalVar of eqList[e].variables) {
+        const localVar = localOfGlobal.get(globalVar);
+        if (localVar !== undefined) {
+          active.add(localVar);
+          local.push(localVar);
+          adj[localVar].add(e);
+        }
+      }
+      origEqLocalVars[e] = local;
+      activeEqVars[e] = active;
+      if (active.size === 1) {
+        peelQueue.push(e);
+      } else if (active.size === 0) {
+        eqDead[e] = 1;
+      }
+    }
+
+    const peeledOrder: Array<{ v: number; e: number }> = [];
+    const inactivatedVars: number[] = [];
+    const zeroEqs: number[] = [];
+    let activeRemaining = numVars;
+
+    const removeVarFromEqs = (v: number, skipEq: number): void => {
+      for (const e of adj[v]) {
+        if (e === skipEq || eqDead[e]) {
+          continue;
+        }
+        const active = activeEqVars[e];
+        if (!active.delete(v)) {
+          continue;
+        }
+        if (active.size === 1) {
+          peelQueue.push(e);
+        } else if (active.size === 0) {
+          eqDead[e] = 1;
+          zeroEqs.push(e);
+        }
+      }
+    };
+
+    let pqHead = 0;
+    let eqScanStart = 0;
+    while (activeRemaining > 0) {
+      while (pqHead < peelQueue.length) {
+        const e = peelQueue[pqHead++];
+        if (eqDead[e]) {
+          continue;
+        }
+        const active = activeEqVars[e];
+        if (active.size === 0) {
+          eqDead[e] = 1;
+          zeroEqs.push(e);
+          continue;
+        }
+        if (active.size !== 1) {
+          continue;
+        }
+        const [v] = active;
+        if (varState[v] !== 0) {
+          continue;
+        }
+        varState[v] = 1;
+        activeRemaining--;
+        eqDead[e] = 1;
+        peeledOrder.push({ v, e });
+        removeVarFromEqs(v, e);
+      }
+      if (activeRemaining === 0) {
+        break;
+      }
+
+      let minEqSize = Infinity;
+      let minEq = -1;
+      while (eqScanStart < numEqs && eqDead[eqScanStart]) {
+        eqScanStart++;
+      }
+      for (let e = eqScanStart; e < numEqs; e++) {
+        if (!eqDead[e]) {
+          const sz = activeEqVars[e].size;
+          if (sz >= 2 && sz < minEqSize) {
+            minEqSize = sz;
+            minEq = e;
+            if (minEqSize === 2) {
+              break;
+            }
+          }
+        }
+      }
+      if (minEq < 0) {
+        // Remaining active variables appear in zero equations; full recovery is impossible yet.
+        return activeRemaining;
+      }
+
+      let chosenVar = -1;
+      let bestDeg = -1;
+      for (const v of activeEqVars[minEq]) {
+        if (varState[v] === 0 && adj[v].size > bestDeg) {
+          bestDeg = adj[v].size;
+          chosenVar = v;
+        }
+      }
+      if (chosenVar < 0) {
+        return activeRemaining;
+      }
+      varState[chosenVar] = 2;
+      activeRemaining--;
+      inactivatedVars.push(chosenVar);
+      removeVarFromEqs(chosenVar, -1);
+    }
+
+    const numInact = inactivatedVars.length;
+    if (numInact === 0) {
+      const varValues: Array<Uint8Array | null> = new Array(numVars).fill(null);
+      for (const { v, e } of peeledOrder) {
+        const val = eqList[e].value.slice();
+        for (const u of origEqLocalVars[e]) {
+          if (u !== v) {
+            xorInto(val, varValues[u]!);
+          }
+        }
+        varValues[v] = val;
+      }
+      this.commitSolvedSymbols(missingIndices, varValues);
+      return 0;
+    }
+
+    const kWords = Math.ceil(numInact / 32);
+    const varInactBits: Uint32Array[] = new Array(numVars);
+    for (let k = 0; k < numInact; k++) {
+      const bits = new Uint32Array(kWords);
+      bits[k >>> 5] |= 1 << (k & 31);
+      varInactBits[inactivatedVars[k]] = bits;
+    }
+    for (const { v, e } of peeledOrder) {
+      const bits = new Uint32Array(kWords);
+      for (const u of origEqLocalVars[e]) {
+        if (u === v) {
+          continue;
+        }
+        const ub = varInactBits[u];
+        for (let w = 0; w < kWords; w++) {
+          bits[w] ^= ub[w];
+        }
+      }
+      varInactBits[v] = bits;
+    }
+
+    const zeroRows: Array<{ e: number; bits: Uint32Array; weight: number }> = [];
+    for (const e of zeroEqs) {
+      const bits = new Uint32Array(kWords);
+      for (const u of origEqLocalVars[e]) {
+        const ub = varInactBits[u];
+        for (let w = 0; w < kWords; w++) {
+          bits[w] ^= ub[w];
+        }
+      }
+      const weight = popcountWords(bits);
+      if (weight > 0) {
+        zeroRows.push({ e, bits, weight });
+      }
+    }
+    if (zeroRows.length < numInact) {
+      return numInact - zeroRows.length;
+    }
+    zeroRows.sort((a, b) => a.weight - b.weight);
+
+    const pivotBits: Array<Uint32Array | null> = new Array(numInact).fill(null);
+    const pivotOrigEq = new Int32Array(numInact).fill(-1);
+    const pivotReducers: Array<number[]> = new Array(numInact);
+    let rank = 0;
+
+    for (let r = 0; r < zeroRows.length; r++) {
+      const { e, bits } = zeroRows[r];
+      const reducers: number[] = [];
+      for (let w = 0; w < kWords; w++) {
+        let word = bits[w];
+        while (word !== 0) {
+          const lsb = word & -word;
+          const c = (w << 5) + (31 - Math.clz32(lsb));
+          const pBits = pivotBits[c];
+          if (pBits !== null) {
+            for (let k = w; k < kWords; k++) {
+              bits[k] ^= pBits[k];
+            }
+            reducers.push(c);
+            word = bits[w];
+          } else {
+            pivotBits[c] = bits;
+            pivotOrigEq[c] = e;
+            pivotReducers[c] = reducers;
+            rank++;
+            w = kWords;
+            break;
+          }
+        }
+      }
+      if (rank === numInact) {
+        break;
+      }
+    }
+    if (rank < numInact) {
+      return numInact - rank;
+    }
+
+    const varConst: Uint8Array[] = new Array(numVars);
+    for (let k = 0; k < numInact; k++) {
+      varConst[inactivatedVars[k]] = new Uint8Array(this.symbolSize);
+    }
+    for (const { v, e } of peeledOrder) {
+      const val = eqList[e].value.slice();
+      for (const u of origEqLocalVars[e]) {
+        if (u !== v) {
+          xorInto(val, varConst[u]);
+        }
+      }
+      varConst[v] = val;
+    }
+
+    const pivotRhs: Array<Uint8Array | null> = new Array(numInact).fill(null);
+    for (let c = 0; c < numInact; c++) {
+      const e = pivotOrigEq[c];
+      const rhs = eqList[e].value.slice();
+      for (const u of origEqLocalVars[e]) {
+        xorInto(rhs, varConst[u]);
+      }
+      for (const red of pivotReducers[c]) {
+        xorInto(rhs, pivotRhs[red]!);
+      }
+      pivotRhs[c] = rhs;
+    }
+
+    const varValues: Array<Uint8Array | null> = new Array(numVars).fill(null);
+    for (let c = numInact - 1; c >= 0; c--) {
+      const val = pivotRhs[c]!;
+      const pBits = pivotBits[c]!;
+      const startWord = c >>> 5;
+      const bitInWord = c & 31;
+      for (let w = startWord; w < kWords; w++) {
+        let word = pBits[w];
+        if (w === startWord) {
+          word = bitInWord === 31 ? 0 : (word & (~0 << (bitInWord + 1)));
+        }
+        while (word !== 0) {
+          const lsb = word & -word;
+          const q = (w << 5) + (31 - Math.clz32(lsb));
+          xorInto(val, varValues[inactivatedVars[q]]!);
+          word ^= lsb;
+        }
+      }
+      varValues[inactivatedVars[c]] = val;
+    }
+
+    for (const { v, e } of peeledOrder) {
+      const val = eqList[e].value.slice();
+      for (const u of origEqLocalVars[e]) {
+        if (u !== v) {
+          xorInto(val, varValues[u]!);
+        }
+      }
+      varValues[v] = val;
+    }
+
+    this.commitSolvedSymbols(missingIndices, varValues);
+    return 0;
+  }
+
+  private commitSolvedSymbols(
+    missingIndices: ReadonlyArray<number>,
+    varValues: ReadonlyArray<Uint8Array | null>,
+  ): void {
+    for (let v = 0; v < missingIndices.length; v++) {
+      const globalIndex = missingIndices[v];
+      const val = varValues[v];
+      if (val && !this.source[globalIndex]) {
+        this.source[globalIndex] = val;
+        this.recoveredCount++;
+        this._recoveredBytes += val.length;
+      }
+    }
+    this.equations.clear();
+    this.adjacency.clear();
+    this.pending.length = 0;
+    this.cursor = 0;
+  }
+}
+
+function popcountWords(words: Uint32Array): number {
+  let count = 0;
+  for (let w = 0; w < words.length; w++) {
+    let v = words[w];
+    while (v !== 0) {
+      v &= v - 1;
+      count++;
+    }
+  }
+  return count;
 }
 
 function sampleNeighbors(sourceCount: number, baseSeed: number, sequence: number): number[] {

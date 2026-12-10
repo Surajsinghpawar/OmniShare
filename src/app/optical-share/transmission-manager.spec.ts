@@ -252,6 +252,80 @@ describe('TransmissionManager', () => {
     receiver.reset();
     expect(receiver.scanFps()).toBeNull();
   });
+
+  it('caps recoveryPercent below 100 while still receiving large transfers', async () => {
+    const sourcePacketCount = 7641;
+    const symbolSize = 128;
+    const encryptedSize = sourcePacketCount * symbolSize;
+    const manifest: TransferManifest = {
+      version: PROTOCOL_VERSION,
+      transmissionId: new Uint8Array(16).fill(11),
+      filename: 'large.bin',
+      mimeType: 'application/octet-stream',
+      originalSize: encryptedSize - 16,
+      compressedSize: encryptedSize - 16,
+      encryptedSize,
+      salt: new Uint8Array(16).fill(1),
+      iv: new Uint8Array(12).fill(2),
+      sha256: new Uint8Array(32).fill(3),
+      symbolSize,
+      sourcePacketCount,
+      pbkdf2Iterations: PBKDF2_ITERATIONS,
+      compressed: false,
+    };
+    const worker = new StubTransferWorker({
+      manifest,
+      manifestBytes: encodeManifest(manifest),
+      encrypted: new Uint8Array(encryptedSize),
+    });
+    const receiver = new ReceiverManager(worker);
+    receiver.start('test-passphrase');
+    receiver.acceptFrame({
+      frameId: 0,
+      payload: encodePacket({
+        version: PROTOCOL_VERSION,
+        type: PACKET_TYPE_HEADER,
+        transmissionId: manifest.transmissionId,
+        sequence: 0,
+        totalPackets: 1,
+        payload: encodeManifest(manifest),
+      }),
+    });
+
+    const zeroPayload = new Uint8Array(symbolSize);
+    for (let seq = 0; seq < sourcePacketCount - 1; seq++) {
+      receiver.acceptFrame({
+        frameId: seq + 1,
+        payload: encodePacket({
+          version: PROTOCOL_VERSION,
+          type: PACKET_TYPE_SYMBOL,
+          transmissionId: manifest.transmissionId,
+          sequence: seq,
+          totalPackets: sourcePacketCount,
+          payload: zeroPayload,
+        }),
+      });
+    }
+
+    expect(receiver.status()).toBe('receiving');
+    expect(receiver.effectivePackets()).toBe(7640);
+    expect(receiver.recoveryPercent()).toBeLessThanOrEqual(99);
+
+    receiver.acceptFrame({
+      frameId: sourcePacketCount,
+      payload: encodePacket({
+        version: PROTOCOL_VERSION,
+        type: PACKET_TYPE_SYMBOL,
+        transmissionId: manifest.transmissionId,
+        sequence: sourcePacketCount - 1,
+        totalPackets: sourcePacketCount,
+        payload: zeroPayload,
+      }),
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(receiver.status()).toBe('complete');
+    expect(receiver.recoveryPercent()).toBe(100);
+  });
 });
 
 class StubTransferWorker extends TransferWorkerService {
