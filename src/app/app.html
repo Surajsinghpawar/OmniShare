@@ -1,12 +1,24 @@
 <div class="shell">
   <header class="top-bar">
-    <a class="brand" routerLink="/optical" [attr.title]="versionSummary()">
-      <span class="brand-mark" aria-hidden="true">
-        <mat-icon>offline_bolt</mat-icon>
-      </span>
-      <span class="brand-name">OmniShare</span>
-      <span class="brand-version">v{{ version }}</span>
-    </a>
+    <div class="brand-group">
+      <a class="brand" routerLink="/optical" [attr.title]="versionSummary()">
+        <span class="brand-mark" aria-hidden="true">
+          <mat-icon>offline_bolt</mat-icon>
+        </span>
+        <span class="brand-name">OmniShare</span>
+      </a>
+      <button
+        type="button"
+        class="brand-version"
+        [attr.title]="versionSummary() + ' · View changelog'"
+        aria-label="View release changelog"
+        aria-haspopup="dialog"
+        [attr.aria-expanded]="changelogOpen()"
+        (click)="openChangelog()"
+      >
+        v{{ version }}
+      </button>
+    </div>
 
     <nav class="top-nav" aria-label="Primary navigation">
       @for (tab of primaryTabs; track tab.path) {
@@ -46,4 +58,56 @@
   <main class="outlet">
     <router-outlet />
   </main>
+
+  @if (changelogOpen()) {
+    <div class="changelog-backdrop" (click)="closeChangelog()">
+      <section
+        class="changelog-dialog os-pop-in"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="changelog-title"
+        (click)="$event.stopPropagation()"
+      >
+        <header class="changelog-head">
+          <div>
+            <h2 id="changelog-title">Release Changelog</h2>
+            <p class="mono">Current: v{{ version }} · Updated {{ buildDate }}</p>
+          </div>
+          <button
+            type="button"
+            class="changelog-close"
+            aria-label="Close changelog"
+            (click)="closeChangelog()"
+          >
+            <mat-icon>close</mat-icon>
+          </button>
+        </header>
+
+        <div class="changelog-body">
+          @for (entry of changelog; track entry.version) {
+            <article class="changelog-entry" [class.is-current]="entry.version === version">
+              <div class="changelog-entry-head">
+                <div class="changelog-ver-row">
+                  <span class="changelog-ver mono">v{{ entry.version }}</span>
+                  @if (entry.version === version) {
+                    <span class="changelog-badge">Current</span>
+                  }
+                </div>
+                <span class="changelog-date mono">{{ entry.date }}</span>
+              </div>
+              <p class="changelog-summary">{{ entry.summary }}</p>
+              <ul class="changelog-list">
+                @for (item of entry.items; track item.text) {
+                  <li>
+                    <span class="changelog-tag" [attr.data-cat]="item.category">{{ item.category }}</span>
+                    <span>{{ item.text }}</span>
+                  </li>
+                }
+              </ul>
+            </article>
+          }
+        </div>
+      </section>
+    </div>
+  }
 </div>

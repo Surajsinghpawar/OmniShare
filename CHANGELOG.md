@@ -4,6 +4,9 @@ All notable changes to OmniShare are documented in this file.
 
 ## [1.3.1] - 2026-12-10
 
+### Added
+- **In-App Release Changelog**: Clicking the version badge (`v1.3.1`) in the header opens a modal showing the release history for each version.
+
 ### Fixed
 - **Optical Share (Large Transfers)**: Fixed transfers with more than 256 missing packets (such as 7,641-packet files in Ultra/Color modes) stalling near completion (e.g., stuck at `7640 / 7641`) by adding symbolic peeling + inactivation decoding (`solveLargeWithInactivation`) in `FountainDecoder`.
 - **Receiver Progress Display**: Capped `ReceiverManager.recoveryPercent` at `99%` while actively receiving so near-complete transfers do not display `100%` before decryption begins.

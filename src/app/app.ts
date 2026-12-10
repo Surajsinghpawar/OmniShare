@@ -1,7 +1,7 @@
-import { Component, computed, OnInit, signal } from '@angular/core';
+import { Component, computed, HostListener, OnInit, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
-import { APP_BUILD_DATE, APP_VERSION } from './app-version';
+import { APP_BUILD_DATE, APP_CHANGELOG, APP_VERSION } from './app-version';
 
 interface NavTab {
   readonly path: string;
@@ -19,7 +19,9 @@ interface NavTab {
 export class App implements OnInit {
   readonly version = APP_VERSION;
   readonly buildDate = APP_BUILD_DATE;
+  readonly changelog = APP_CHANGELOG;
   readonly isDark = signal(false);
+  readonly changelogOpen = signal(false);
 
   readonly primaryTabs: ReadonlyArray<NavTab> = [
     { path: 'optical', icon: 'light_mode', label: 'Optical', live: true },
@@ -30,6 +32,21 @@ export class App implements OnInit {
   ];
 
   readonly versionSummary = computed(() => `OmniShare v${this.version} · Updated ${this.buildDate}`);
+
+  openChangelog(): void {
+    this.changelogOpen.set(true);
+  }
+
+  closeChangelog(): void {
+    this.changelogOpen.set(false);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.changelogOpen()) {
+      this.closeChangelog();
+    }
+  }
 
   toggleTheme(): void {
     this.setTheme(!this.isDark(), true);
