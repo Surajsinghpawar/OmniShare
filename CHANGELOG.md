@@ -10,6 +10,7 @@ All notable changes to OmniShare are documented in this file.
 ### Improved
 - **Free-Tier Cold Starts**: The app pre-warms the relay `/health` endpoint before the WebSocket handshake (waking sleeping Render services), shows a "waking from sleep" hint after a few seconds, and retries the handshake up to 2 times before surfacing a diagnostic.
 - **Relay Diagnostics**: Distinct, actionable error messages for unreachable hosts, sleeping Render services, non-relay servers, and dev-proxy misconfigurations; a lost signaling connection now fails the session explicitly instead of hanging.
+- **P2P Failure Guidance**: Direct-P2P failure diagnostics (Serverless Code & Local Wi-Fi Drop) now suggest 6-Digit Room mode as a workaround, since it falls back to the encrypted public relay when direct UDP is blocked by firewalls or AP isolation.
 
 ### Fixed
 - **Signaling WebSocket Race**: A race on the signaling WebSocket could drop messages that arrived while handlers were being attached, occasionally stalling room creation or joining.

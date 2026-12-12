@@ -37,6 +37,10 @@ export const APP_CHANGELOG: ReadonlyArray<ChangelogEntry> = [
         category: 'Fixed',
         text: 'A race on the signaling WebSocket could drop messages that arrived while handlers were being attached, occasionally stalling room creation or joining.',
       },
+      {
+        category: 'Improved',
+        text: 'Direct-P2P failure diagnostics (Serverless Code & Local Wi-Fi Drop) now suggest 6-Digit Room mode as a workaround, since it falls back to the encrypted public relay when direct UDP is blocked by firewalls or AP isolation.',
+      },
     ],
   },
   {

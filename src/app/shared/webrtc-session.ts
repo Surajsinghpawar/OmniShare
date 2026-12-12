@@ -239,21 +239,21 @@ export function diagnoseConnectionFailure(
   const missingHostIp = (local && local.hostIp === 0) || (remote && remote.hostIp === 0);
 
   if (localOnlyMdns || remoteOnlyMdns) {
-    return 'Direct connection failed because the browser masked local IPs as .local mDNS addresses (often blocked by mobile/Windows firewalls or AP isolation) and no STUN/TURN path succeeded. Click "Unlock LAN IP", configure a TURN relay, or use Optical Share (zero network).';
+    return 'Direct connection failed because the browser masked local IPs as .local mDNS addresses (often blocked by mobile/Windows firewalls or AP isolation) and no STUN/TURN path succeeded. Click "Unlock LAN IP", configure a TURN relay, switch to 6-Digit Room mode (falls back to the encrypted public relay), or use Optical Share (zero network).';
   }
   if (missingHostIp && !hasTurn) {
-    return 'Direct connection failed. At least one device hid its LAN IP (LAN IP: 0), so same-Wi-Fi peers fall back to public STUN which most routers block (no Hairpin NAT). Click "Unlock LAN IP" on both devices, add a TURN relay, or use Optical Share.';
+    return 'Direct connection failed. At least one device hid its LAN IP (LAN IP: 0), so same-Wi-Fi peers fall back to public STUN which most routers block (no Hairpin NAT). Click "Unlock LAN IP" on both devices, add a TURN relay, switch to 6-Digit Room mode (falls back to the encrypted public relay), or use Optical Share.';
   }
   if (local && remote && local.hostIps.length > 0 && remote.hostIps.length > 0) {
     if (!sharesIpv4Subnet(local.hostIps, remote.hostIps) && !hasTurn) {
-      return `Subnet mismatch: local IP (${local.hostIps.join(', ')}) and peer IP (${remote.hostIps.join(', ')}) are on different subnets. An AdBlocker VPN on mobile or virtual adapter (WSL/Docker/VPN) on Windows may be intercepting traffic. Pause VPN/AdBlock DNS or use Optical Share.`;
+      return `Subnet mismatch: local IP (${local.hostIps.join(', ')}) and peer IP (${remote.hostIps.join(', ')}) are on different subnets. An AdBlocker VPN on mobile or virtual adapter (WSL/Docker/VPN) on Windows may be intercepting traffic. Pause VPN/AdBlock DNS, switch to 6-Digit Room mode (falls back to the encrypted public relay), or use Optical Share.`;
     }
     if (!hasTurn) {
-      return `Both devices are on the same subnet (${local.hostIps.join(', ')} ↔ ${remote.hostIps.join(', ')}), but direct UDP was blocked. On Windows, switch your Wi-Fi profile from Public to Private (or allow browser UDP in Defender Firewall), check router AP isolation, or use Optical Share.`;
+      return `Both devices are on the same subnet (${local.hostIps.join(', ')} ↔ ${remote.hostIps.join(', ')}), but direct UDP was blocked. On Windows, switch your Wi-Fi profile from Public to Private (or allow browser UDP in Defender Firewall), check router AP isolation, or switch to 6-Digit Room mode, which falls back to the encrypted public relay when direct P2P is blocked.`;
     }
   }
   if (!hasTurn) {
-    return 'Direct P2P connection was blocked by a strict firewall, symmetric NAT, or router client isolation. Add a TURN relay in Network Settings for cross-network transfers, or use Optical Share (works with zero network).';
+    return 'Direct P2P connection was blocked by a strict firewall, symmetric NAT, or router client isolation. Add a TURN relay in Network Settings, switch to 6-Digit Room mode (falls back to the encrypted public relay), or use Optical Share (works with zero network).';
   }
   return 'Peer connection failed even with TURN/STUN configured. Verify the TURN server URL/credentials and retry, or use Optical Share.';
 }
