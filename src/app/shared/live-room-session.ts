@@ -9,9 +9,19 @@ import {
 } from './webrtc-session';
 
 const RELAY_URL_STORAGE_KEY = 'omnishare-relay-url';
-export const PUBLIC_RELAY_WS_URL = '';
+/**
+ * Public signaling/relay used by static hosts (e.g. GitHub Pages) that cannot
+ * run a WebSocket server themselves. Deploy server/relay-server.mjs with the
+ * included render.yaml (free Render web service) and update this constant if
+ * you host your own relay instead.
+ */
+export const PUBLIC_RELAY_WS_URL = 'wss://omnishare-relay.onrender.com/ws';
 const P2P_FALLBACK_TIMEOUT_MS = 4500;
 const WS_HIGH_WATER = 512 * 1024;
+const RELAY_WARMUP_TIMEOUT_MS = 75_000;
+const RELAY_COLD_START_HINT_MS = 2500;
+const RELAY_RETRY_DELAY_MS = 8_000;
+const MAX_RELAY_ATTEMPTS = 2;
 
 export type LiveRoomStatus =
   | 'idle'
@@ -116,6 +126,11 @@ export class LiveRoomSession {
   readonly errorMessage = signal('');
 
   private ws: WebSocket | null = null;
+  private wsOpenHandler: (() => void) | null = null;
+  private wsMessageHandler: ((event: MessageEvent) => void) | null = null;
+  private wsGeneration = 0;
+  private relayAttempt = 0;
+  private relayRetryTimerId: number | null = null;
   private pc: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
   private queuedFiles: File[] = [];
@@ -141,39 +156,39 @@ export class LiveRoomSession {
     this.ecdhKeys = await generateEcdhKeyPair();
     const pubJwk = await exportEcdhPublicKey(this.ecdhKeys.publicKey);
 
-    const ws = this.openWebSocket(relayUrl, () => {
-      ws.send(JSON.stringify({ type: 'create-room' }));
-    });
-
-    ws.onmessage = async event => {
-      if (typeof event.data !== 'string') {
-        return;
-      }
-      const msg = JSON.parse(event.data) as Record<string, unknown>;
-      if (msg['type'] === 'room-created') {
-        this.roomCode.set(String(msg['code']));
-        this.status.set('waiting-peer');
-        this.phase.set('Share this 6-digit code with the receiver.');
-      } else if (msg['type'] === 'peer-joined') {
-        this.status.set('negotiating');
-        this.phase.set('Peer joined — establishing direct P2P or encrypted relay…');
-        ws.send(JSON.stringify({ type: 'ecdh-pub', jwk: pubJwk }));
-        await this.startSenderWebrtc(ws);
-      } else if (msg['type'] === 'ecdh-pub' && this.ecdhKeys) {
-        this.relayAesKey = await deriveAesGcmKey(this.ecdhKeys.privateKey, msg['jwk'] as JsonWebKey);
-      } else if (msg['type'] === 'answer' && this.pc) {
-        await this.pc.setRemoteDescription({ type: 'answer', sdp: String(msg['sdp']) });
-        await this.flushPendingIce();
-      } else if (msg['type'] === 'ice' && msg['candidate']) {
-        await this.addOrQueueIce(msg['candidate'] as RTCIceCandidateInit);
-      } else if (msg['type'] === 'peer-left') {
-        if (this.status() !== 'complete') {
-          this.fail('Peer left the room before transfer completed.');
+    void this.openWebSocket(
+      relayUrl,
+      () => this.sendToRelay({ type: 'create-room' }),
+      async event => {
+        if (typeof event.data !== 'string') {
+          return;
         }
-      } else if (msg['type'] === 'error') {
-        this.fail(String(msg['message'] || 'Signaling error.'));
-      }
-    };
+        const msg = JSON.parse(event.data) as Record<string, unknown>;
+        if (msg['type'] === 'room-created') {
+          this.roomCode.set(String(msg['code']));
+          this.status.set('waiting-peer');
+          this.phase.set('Share this 6-digit code with the receiver.');
+        } else if (msg['type'] === 'peer-joined') {
+          this.status.set('negotiating');
+          this.phase.set('Peer joined — establishing direct P2P or encrypted relay…');
+          this.sendToRelay({ type: 'ecdh-pub', jwk: pubJwk });
+          await this.startSenderWebrtc();
+        } else if (msg['type'] === 'ecdh-pub' && this.ecdhKeys) {
+          this.relayAesKey = await deriveAesGcmKey(this.ecdhKeys.privateKey, msg['jwk'] as JsonWebKey);
+        } else if (msg['type'] === 'answer' && this.pc) {
+          await this.pc.setRemoteDescription({ type: 'answer', sdp: String(msg['sdp']) });
+          await this.flushPendingIce();
+        } else if (msg['type'] === 'ice' && msg['candidate']) {
+          await this.addOrQueueIce(msg['candidate'] as RTCIceCandidateInit);
+        } else if (msg['type'] === 'peer-left') {
+          if (this.status() !== 'complete') {
+            this.fail('Peer left the room before transfer completed.');
+          }
+        } else if (msg['type'] === 'error') {
+          this.fail(String(msg['message'] || 'Signaling error.'));
+        }
+      },
+    );
   }
 
   async joinRoom(code: string, relayUrl: string, iceServers: RTCIceServer[]): Promise<void> {
@@ -194,90 +209,94 @@ export class LiveRoomSession {
     let receivedInFile = 0;
     const completed: ReceivedWebrtcFile[] = [];
 
-    const ws = this.openWebSocket(relayUrl, () => {
-      ws.send(JSON.stringify({ type: 'join-room', code: clean }));
-    });
-    ws.binaryType = 'arraybuffer';
-
-    ws.onmessage = async event => {
-      if (typeof event.data !== 'string') {
-        if (!activeMeta || !this.relayAesKey) {
+    void this.openWebSocket(
+      relayUrl,
+      () => this.sendToRelay({ type: 'join-room', code: clean }),
+      async event => {
+        if (typeof event.data !== 'string') {
+          if (!activeMeta || !this.relayAesKey) {
+            return;
+          }
+          try {
+            const plain = await decryptRelayChunk(this.relayAesKey, event.data as ArrayBuffer);
+            activeChunks.push(plain);
+            receivedInFile += plain.byteLength;
+            this.bytesTransferred.set(receivedInFile);
+            this.progress.set(activeMeta.size > 0 ? Math.min(100, (receivedInFile / activeMeta.size) * 100) : 100);
+            this.updateSpeed(receivedInFile);
+          } catch {
+            this.fail('Failed to decrypt relayed chunk.');
+          }
           return;
         }
-        try {
-          const plain = await decryptRelayChunk(this.relayAesKey, event.data as ArrayBuffer);
-          activeChunks.push(plain);
-          receivedInFile += plain.byteLength;
-          this.bytesTransferred.set(receivedInFile);
-          this.progress.set(activeMeta.size > 0 ? Math.min(100, (receivedInFile / activeMeta.size) * 100) : 100);
-          this.updateSpeed(receivedInFile);
-        } catch {
-          this.fail('Failed to decrypt relayed chunk.');
-        }
-        return;
-      }
 
-      const msg = JSON.parse(event.data) as Record<string, unknown>;
-      if (msg['type'] === 'room-joined') {
-        this.roomCode.set(String(msg['code']));
-        this.status.set('negotiating');
-        this.phase.set('Connected to room — negotiating transport…');
-        ws.send(JSON.stringify({ type: 'ecdh-pub', jwk: pubJwk }));
-      } else if (msg['type'] === 'ecdh-pub' && this.ecdhKeys) {
-        this.relayAesKey = await deriveAesGcmKey(this.ecdhKeys.privateKey, msg['jwk'] as JsonWebKey);
-      } else if (msg['type'] === 'offer') {
-        await this.handleOfferOnReceiver(ws, String(msg['sdp']), completed);
-      } else if (msg['type'] === 'ice' && msg['candidate']) {
-        await this.addOrQueueIce(msg['candidate'] as RTCIceCandidateInit);
-      } else if (msg['type'] === 'relay-start') {
-        this.closePeerOnly();
-        this.transport.set('relay');
-        this.status.set('transferring');
-        this.transferStartedAt = performance.now();
-        this.phase.set('Direct P2P blocked — receiving via E2E-encrypted memory relay…');
-      } else if (msg['type'] === 'relay-meta') {
-        const meta = msg['meta'] as WebrtcFileMeta;
-        activeMeta = meta;
-        activeChunks = [];
-        receivedInFile = 0;
-        this.currentFileName.set(meta.name);
-        this.totalBytes.set(meta.size);
-        this.bytesTransferred.set(0);
-        this.progress.set(0);
-        this.phase.set(`Receiving ${meta.name} (${meta.index + 1}/${meta.totalFiles}) via encrypted relay…`);
-      } else if (msg['type'] === 'relay-end' && activeMeta) {
-        const meta = activeMeta;
-        this.status.set('verifying');
-        this.phase.set(`Verifying SHA-256 for ${meta.name}…`);
-        const blob = new Blob(activeChunks as BlobPart[], { type: meta.mimeType });
-        const hash = await sha256Hex(blob);
-        if (hash !== meta.sha256) {
-          this.fail(`Integrity check failed for ${meta.name}.`);
-          return;
-        }
-        completed.push({ name: meta.name, size: meta.size, mimeType: meta.mimeType, blob, verified: true });
-        this.receivedFiles.set([...completed]);
-        activeMeta = null;
-        activeChunks = [];
-        if (meta.index + 1 >= meta.totalFiles) {
-          this.progress.set(100);
-          this.status.set('complete');
-          this.phase.set(`Received & verified ${completed.length} ${completed.length === 1 ? 'item' : 'items'} via encrypted relay.`);
-        } else {
+        const msg = JSON.parse(event.data) as Record<string, unknown>;
+        if (msg['type'] === 'room-joined') {
+          this.roomCode.set(String(msg['code']));
+          this.status.set('negotiating');
+          this.phase.set('Connected to room — negotiating transport…');
+          this.sendToRelay({ type: 'ecdh-pub', jwk: pubJwk });
+        } else if (msg['type'] === 'ecdh-pub' && this.ecdhKeys) {
+          this.relayAesKey = await deriveAesGcmKey(this.ecdhKeys.privateKey, msg['jwk'] as JsonWebKey);
+        } else if (msg['type'] === 'offer') {
+          await this.handleOfferOnReceiver(String(msg['sdp']), completed);
+        } else if (msg['type'] === 'ice' && msg['candidate']) {
+          await this.addOrQueueIce(msg['candidate'] as RTCIceCandidateInit);
+        } else if (msg['type'] === 'relay-start') {
+          this.closePeerOnly();
+          this.transport.set('relay');
           this.status.set('transferring');
+          this.transferStartedAt = performance.now();
+          this.phase.set('Direct P2P blocked — receiving via E2E-encrypted memory relay…');
+        } else if (msg['type'] === 'relay-meta') {
+          const meta = msg['meta'] as WebrtcFileMeta;
+          activeMeta = meta;
+          activeChunks = [];
+          receivedInFile = 0;
+          this.currentFileName.set(meta.name);
+          this.totalBytes.set(meta.size);
+          this.bytesTransferred.set(0);
+          this.progress.set(0);
+          this.phase.set(`Receiving ${meta.name} (${meta.index + 1}/${meta.totalFiles}) via encrypted relay…`);
+        } else if (msg['type'] === 'relay-end' && activeMeta) {
+          const meta = activeMeta;
+          this.status.set('verifying');
+          this.phase.set(`Verifying SHA-256 for ${meta.name}…`);
+          const blob = new Blob(activeChunks as BlobPart[], { type: meta.mimeType });
+          const hash = await sha256Hex(blob);
+          if (hash !== meta.sha256) {
+            this.fail(`Integrity check failed for ${meta.name}.`);
+            return;
+          }
+          completed.push({ name: meta.name, size: meta.size, mimeType: meta.mimeType, blob, verified: true });
+          this.receivedFiles.set([...completed]);
+          activeMeta = null;
+          activeChunks = [];
+          if (meta.index + 1 >= meta.totalFiles) {
+            this.progress.set(100);
+            this.status.set('complete');
+            this.phase.set(`Received & verified ${completed.length} ${completed.length === 1 ? 'item' : 'items'} via encrypted relay.`);
+          } else {
+            this.status.set('transferring');
+          }
+        } else if (msg['type'] === 'peer-left') {
+          if (this.status() !== 'complete') {
+            this.fail('Sender disconnected before the transfer finished.');
+          }
+        } else if (msg['type'] === 'error') {
+          this.fail(String(msg['message'] || 'Room error.'));
         }
-      } else if (msg['type'] === 'peer-left') {
-        if (this.status() !== 'complete') {
-          this.fail('Sender disconnected before the transfer finished.');
-        }
-      } else if (msg['type'] === 'error') {
-        this.fail(String(msg['message'] || 'Room error.'));
-      }
-    };
+      },
+    );
   }
 
   reset(): void {
     this.clearFallbackTimer();
+    this.clearRelayRetryTimer();
+    this.wsGeneration++;
+    this.wsOpenHandler = null;
+    this.wsMessageHandler = null;
+    this.relayAttempt = 0;
     this.closePeerOnly();
     try {
       this.ws?.close();
@@ -304,46 +323,163 @@ export class LiveRoomSession {
     this.errorMessage.set('');
   }
 
-  private openWebSocket(relayUrl: string, onOpen: () => void): WebSocket {
+  /**
+   * Pre-warm the relay's /health endpoint before the WebSocket handshake.
+   * Free-tier hosts (e.g. Render) spin the service down when idle; an HTTP
+   * request wakes it and is held until the service responds, so the
+   * subsequent WebSocket connect succeeds on the first try.
+   */
+  private async openWebSocket(
+    relayUrl: string,
+    onOpen: () => void,
+    onMessage: (event: MessageEvent) => void,
+  ): Promise<void> {
+    this.wsOpenHandler = onOpen;
+    this.wsMessageHandler = onMessage;
+    await this.warmUpRelay(relayUrl);
+    if (!this.wsOpenHandler || !this.wsMessageHandler) {
+      return; // reset() ran while warming up.
+    }
+    this.spawnRelaySocket(relayUrl);
+  }
+
+  private async warmUpRelay(relayUrl: string): Promise<void> {
+    this.clearRelayRetryTimer();
+    this.relayAttempt = 0;
+    const httpUrl = relayUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/ws\/?$/, '/health');
+    if (httpUrl === relayUrl) {
+      return; // Not a ws:// or wss:// URL with a /ws path — nothing to warm.
+    }
+    const coldStartTimer = window.setTimeout(() => {
+      if (this.status() === 'connecting-server') {
+        this.phase.set('Relay may be waking from sleep (free tier) — this can take up to a minute…');
+      }
+    }, RELAY_COLD_START_HINT_MS);
+    try {
+      await fetch(httpUrl, { signal: AbortSignal.timeout(RELAY_WARMUP_TIMEOUT_MS) });
+    } catch {
+      // Ignore — the WebSocket attempt below surfaces the real error.
+    } finally {
+      window.clearTimeout(coldStartTimer);
+    }
+  }
+
+  private spawnRelaySocket(relayUrl: string): void {
+    this.wsGeneration++;
+    const generation = this.wsGeneration;
+    try {
+      this.ws?.close();
+    } catch {
+      // Ignore close errors.
+    }
     const ws = new WebSocket(relayUrl);
     this.ws = ws;
-    ws.onopen = onOpen;
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      if (generation !== this.wsGeneration) {
+        return;
+      }
+      this.relayAttempt = 0;
+      this.wsOpenHandler?.();
+    };
+    ws.onmessage = event => {
+      if (generation !== this.wsGeneration) {
+        return;
+      }
+      this.wsMessageHandler?.(event);
+    };
     ws.onerror = () => {
-      if (this.status() !== 'complete') {
-        void this.diagnoseAndFail(relayUrl);
+      if (generation !== this.wsGeneration) {
+        return;
+      }
+      this.handleRelaySocketError(relayUrl);
+    };
+    ws.onclose = () => {
+      if (generation !== this.wsGeneration) {
+        return;
+      }
+      const s = this.status();
+      const needsSignaling =
+        s === 'waiting-peer' ||
+        s === 'negotiating' ||
+        ((s === 'transferring' || s === 'verifying') && this.transport() === 'relay');
+      if (needsSignaling) {
+        this.fail('Signaling/relay connection was lost — please retry the transfer.');
       }
     };
-    return ws;
+  }
+
+  private handleRelaySocketError(relayUrl: string): void {
+    if (this.status() !== 'connecting-server') {
+      return; // Mid-session drops surface via peer-left / transfer error paths.
+    }
+    if (this.relayAttempt >= MAX_RELAY_ATTEMPTS) {
+      void this.diagnoseAndFail(relayUrl);
+      return;
+    }
+    this.relayAttempt++;
+    this.phase.set(`Relay handshake failed — retrying (${this.relayAttempt}/${MAX_RELAY_ATTEMPTS})…`);
+    this.clearRelayRetryTimer();
+    this.relayRetryTimerId = window.setTimeout(() => {
+      this.relayRetryTimerId = null;
+      if (this.wsOpenHandler && this.status() === 'connecting-server') {
+        this.spawnRelaySocket(relayUrl);
+      }
+    }, RELAY_RETRY_DELAY_MS);
   }
 
   private async diagnoseAndFail(relayUrl: string): Promise<void> {
-    if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io') && relayUrl.includes(window.location.host)) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hostname.endsWith('.github.io') &&
+      relayUrl.includes(window.location.host)
+    ) {
       this.fail(
-        'GitHub Pages hosts only static files and cannot run the WebSocket relay server. Deploy server/relay-server.mjs (on Render/Railway) and enter its wss://<relay-host>/ws URL in Server / TURN, or use Serverless Code / Optical Share.',
+        'GitHub Pages serves the app but cannot host a WebSocket relay. The built-in public relay is used by default — open Server / TURN and set a wss:// relay URL (deploy server/relay-server.mjs with render.yaml), or use Serverless Code / Optical Share.',
       );
       return;
     }
-    let hint = `Unable to connect to signaling/relay server at ${relayUrl}.`;
+    let relayHost = relayUrl;
+    try {
+      relayHost = new URL(relayUrl).host;
+    } catch {
+      // Keep the raw URL as the host label.
+    }
+    const isLocalRelay =
+      /localhost|127\.0\.0\.1/.test(relayUrl) ||
+      (typeof window !== 'undefined' && relayHost === window.location.host);
+    let hint = `Unable to connect to the signaling/relay server at ${relayUrl}.`;
     try {
       const httpUrl = relayUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/ws\/?$/, '/health');
-      const res = await fetch(httpUrl);
+      const res = await fetch(httpUrl, { signal: AbortSignal.timeout(8000) });
       const text = await res.text();
       if (res.ok && text.includes('"activeRooms"')) {
-        hint = `Relay /health is reachable, but WebSocket upgrade to ${relayUrl} was blocked by the tunnel/proxy. Forward port 8787 directly or use a WSS tunnel pointing to port 8787.`;
-      } else if (res.status >= 500) {
+        hint = `Relay /health is reachable, but the WebSocket upgrade to ${relayUrl} was blocked by the tunnel/proxy. Forward port 8787 directly or use a WSS tunnel pointing to port 8787.`;
+      } else if (relayHost.endsWith('.onrender.com')) {
+        hint = `The public relay at ${relayHost} is not responding. Free Render services sleep when idle and take up to ~1 minute to wake — wait a moment and try again, or deploy your own relay from render.yaml and set its URL under Server / TURN.`;
+      } else if (isLocalRelay && res.status >= 500) {
         hint = `Dev proxy is active, but the relay server on port 8787 is not running. Start it with "npm run relay" (or restart with "npm start").`;
-      } else if (text.toLowerCase().includes('<!doctype')) {
+      } else if (isLocalRelay && text.toLowerCase().includes('<!doctype')) {
         hint = `Port is still running an older ng serve without proxy.conf.json (returned index.html for /health). Stop it with Ctrl+C and run "npm start", or forward port 8787 with "npm run relay".`;
-      } else {
+      } else if (isLocalRelay) {
         hint = `Dev server at ${httpUrl} is not proxying /ws yet (returned ${res.status}). Restart your server with "npm start" so proxy.conf.json and the relay start together.`;
+      } else {
+        hint = `${relayHost} answered (${res.status}) but is not an OmniShare relay. Check the relay URL under Server / TURN — it must run server/relay-server.mjs with a /ws WebSocket endpoint.`;
       }
     } catch {
-      hint = `Unable to reach ${relayUrl}. Make sure "npm start" (or "npm run relay") is running.`;
+      hint = `Unable to reach ${relayUrl}. For the public relay, wait ~1 minute for the free tier to wake and retry; for local use, run "npm start" (or "npm run relay").`;
     }
     this.fail(hint);
   }
 
-  private async startSenderWebrtc(ws: WebSocket): Promise<void> {
+  private sendToRelay(msg: Record<string, unknown>): void {
+    const ws = this.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+
+  private async startSenderWebrtc(): Promise<void> {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pc = pc;
     this.pendingIce = [];
@@ -354,19 +490,19 @@ export class LiveRoomSession {
 
     this.fallbackTimerId = window.setTimeout(() => {
       if (!this.relayStarted && this.transport() !== 'p2p' && this.status() === 'negotiating') {
-        void this.startRelayStream(ws);
+        void this.startRelayStream();
       }
     }, P2P_FALLBACK_TIMEOUT_MS);
 
     pc.onicecandidate = event => {
-      if (event.candidate && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'ice', candidate: event.candidate.toJSON() }));
+      if (event.candidate && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: 'ice', candidate: event.candidate.toJSON() }));
       }
     };
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' && !this.relayStarted && this.transport() !== 'p2p') {
-        void this.startRelayStream(ws);
+        void this.startRelayStream();
       }
     };
 
@@ -381,14 +517,10 @@ export class LiveRoomSession {
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    ws.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+    this.sendToRelay({ type: 'offer', sdp: offer.sdp });
   }
 
-  private async handleOfferOnReceiver(
-    ws: WebSocket,
-    sdp: string,
-    completed: ReceivedWebrtcFile[],
-  ): Promise<void> {
+  private async handleOfferOnReceiver(sdp: string, completed: ReceivedWebrtcFile[]): Promise<void> {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pc = pc;
     this.pendingIce = [];
@@ -398,8 +530,8 @@ export class LiveRoomSession {
     let receivedInFile = 0;
 
     pc.onicecandidate = event => {
-      if (event.candidate && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'ice', candidate: event.candidate.toJSON() }));
+      if (event.candidate && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: 'ice', candidate: event.candidate.toJSON() }));
       }
     };
 
@@ -471,7 +603,7 @@ export class LiveRoomSession {
     await this.flushPendingIce();
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
+    this.sendToRelay({ type: 'answer', sdp: answer.sdp });
   }
 
   private async streamViaP2p(channel: RTCDataChannel): Promise<void> {
@@ -502,7 +634,7 @@ export class LiveRoomSession {
     }
   }
 
-  private async startRelayStream(ws: WebSocket): Promise<void> {
+  private async startRelayStream(): Promise<void> {
     if (this.relayStarted || this.transport() === 'p2p') {
       return;
     }
@@ -515,11 +647,17 @@ export class LiveRoomSession {
       return;
     }
 
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      this.fail('Relay connection was lost before the transfer could start.');
+      return;
+    }
+
     this.transport.set('relay');
     this.status.set('transferring');
     this.transferStartedAt = performance.now();
     this.phase.set('Direct P2P blocked — streaming via E2E-encrypted memory relay…');
-    ws.send(JSON.stringify({ type: 'relay-start' }));
+    this.sendToRelay({ type: 'relay-start' });
 
     const files = this.queuedFiles;
     const totalAll = files.reduce((sum, f) => sum + f.size, 0);
@@ -540,7 +678,7 @@ export class LiveRoomSession {
           mimeType: file.type || 'application/octet-stream',
           sha256: hash,
         };
-        ws.send(JSON.stringify({ type: 'relay-meta', meta }));
+        this.sendToRelay({ type: 'relay-meta', meta });
 
         let offset = 0;
         while (offset < file.size) {
@@ -561,7 +699,7 @@ export class LiveRoomSession {
           this.updateSpeed(totalSent);
         }
 
-        ws.send(JSON.stringify({ type: 'relay-end', index: i }));
+        this.sendToRelay({ type: 'relay-end', index: i });
         sentBefore += file.size;
       }
       this.progress.set(100);
@@ -605,6 +743,13 @@ export class LiveRoomSession {
     this.fallbackTimerId = null;
   }
 
+  private clearRelayRetryTimer(): void {
+    if (this.relayRetryTimerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.relayRetryTimerId);
+    }
+    this.relayRetryTimerId = null;
+  }
+
   private closePeerOnly(): void {
     try {
       this.channel?.close();
@@ -629,6 +774,7 @@ export class LiveRoomSession {
 
   private fail(message: string): void {
     this.clearFallbackTimer();
+    this.clearRelayRetryTimer();
     this.closePeerOnly();
     this.errorMessage.set(message);
     this.status.set('error');

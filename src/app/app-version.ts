@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.4.0';
-export const APP_BUILD_DATE = '2026-12-12';
+export const APP_VERSION = '1.4.1';
+export const APP_BUILD_DATE = '2026-12-13';
 
 export type ChangelogCategory = 'Added' | 'Fixed' | 'Improved' | 'Tests';
 
@@ -16,6 +16,29 @@ export interface ChangelogEntry {
 }
 
 export const APP_CHANGELOG: ReadonlyArray<ChangelogEntry> = [
+  {
+    version: '1.4.1',
+    date: '2026-12-13',
+    summary: '6-digit code pairing now works out-of-the-box on GitHub Pages',
+    items: [
+      {
+        category: 'Added',
+        text: 'Built-in public signaling relay for the 6-digit room mode: static deployments (e.g. GitHub Pages) now default to the E2E-encrypted relay hosted on Render, deployed from the bundled render.yaml.',
+      },
+      {
+        category: 'Improved',
+        text: 'Free-tier cold starts: the app pre-warms the relay /health endpoint before the WebSocket handshake, shows a "waking from sleep" hint after a few seconds, and retries the handshake up to 2 times before surfacing a diagnostic.',
+      },
+      {
+        category: 'Improved',
+        text: 'Sharper relay connection diagnostics: unreachable hosts, sleeping Render services, non-relay servers, and dev-proxy misconfigurations each report a distinct, actionable message; a lost signaling connection now fails the session explicitly.',
+      },
+      {
+        category: 'Fixed',
+        text: 'A race on the signaling WebSocket could drop messages that arrived while handlers were being attached, occasionally stalling room creation or joining.',
+      },
+    ],
+  },
   {
     version: '1.4.0',
     date: '2026-12-12',

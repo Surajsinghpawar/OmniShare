@@ -2,6 +2,18 @@
 
 All notable changes to OmniShare are documented in this file.
 
+## [1.4.1] - 2026-12-13
+
+### Added
+- **Built-in Public Relay for 6-Digit Code Pairing**: Static deployments (e.g. GitHub Pages) now default to the E2E-encrypted signaling relay hosted on Render (`wss://omnishare-relay.onrender.com/ws`), deployed from the bundled `render.yaml` — no local WebSocket server needed. The relay only ever forwards ECDH-derived AES-256-GCM ciphertext and rooms are memory-only.
+
+### Improved
+- **Free-Tier Cold Starts**: The app pre-warms the relay `/health` endpoint before the WebSocket handshake (waking sleeping Render services), shows a "waking from sleep" hint after a few seconds, and retries the handshake up to 2 times before surfacing a diagnostic.
+- **Relay Diagnostics**: Distinct, actionable error messages for unreachable hosts, sleeping Render services, non-relay servers, and dev-proxy misconfigurations; a lost signaling connection now fails the session explicitly instead of hanging.
+
+### Fixed
+- **Signaling WebSocket Race**: A race on the signaling WebSocket could drop messages that arrived while handlers were being attached, occasionally stalling room creation or joining.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added
