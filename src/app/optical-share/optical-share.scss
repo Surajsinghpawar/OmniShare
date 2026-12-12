@@ -128,31 +128,15 @@
   }
 }
 
-.rgb-dot { width: 8px; height: 8px; border-radius: 50%; background: conic-gradient(#ef4444, #22c55e, #3b82f6, #ef4444); }
 .upload-badge { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 4px; border-radius: 50%; background: var(--app-surface); color: var(--app-accent); box-shadow: var(--app-shadow-sm); transition: transform 0.25s; }
 .browse-link { color: var(--app-accent); font-weight: 600; }
 .field-block.compact { margin-top: 0; }
 .passphrase-tools { display: inline-flex; gap: 6px; }
 .signal-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
 
-.tune-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--app-border); border-radius: 10px;
-  background: var(--app-surface-2); color: var(--app-text-muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
-  mat-icon { width: 15px; height: 15px; font-size: 15px; color: var(--app-accent); }
-  .chevron { color: var(--app-text-muted); }
-  &:hover, &.active { border-color: var(--app-accent-border); background: var(--app-accent-soft); color: var(--app-text); }
-}
-
 .prepared-block { margin-top: 2px; }
 .preflight-grid, .telemetry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
 .progress-header { display: flex; align-items: baseline; justify-content: space-between; margin-top: 10px; font-size: 12px; color: var(--app-text-muted); .progress-pct { font-size: 18px; font-weight: 700; color: var(--app-text); } }
-
-.mode-badge-btn {
-  display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 1px solid var(--app-border); border-radius: 999px;
-  background: var(--app-surface-2); color: var(--app-text); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
-  .badge-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
-  &.is-color { border-color: var(--app-accent-border); background: var(--app-accent-soft); .badge-dot { background: conic-gradient(#ef4444, #22c55e, #3b82f6, #ef4444); } }
-}
 
 .receive-progress-card { margin-top: 12px; }
 .status-pill.compact { margin-top: 0; border-radius: 10px; }
