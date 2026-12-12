@@ -17,6 +17,13 @@ type FocusConstraintSet = MediaTrackConstraintSet & {
   zoom?: number;
 };
 
+/** Result of focus lock attempt */
+export interface FocusLockResult {
+  readonly success: boolean;
+  readonly strategy: 'single-shot' | 'manual-distance' | 'continuous-fallback' | 'none';
+  readonly message: string;
+}
+
 export async function requestContinuousAutofocus(track: AutofocusTrack): Promise<boolean> {
   const capabilities = track.getCapabilities?.();
   if (!capabilities?.focusMode?.includes('continuous')) {
@@ -28,27 +35,50 @@ export async function requestContinuousAutofocus(track: AutofocusTrack): Promise
   return true;
 }
 
-export async function lockSingleShotFocus(track: AutofocusTrack): Promise<boolean> {
+export async function lockSingleShotFocus(track: AutofocusTrack): Promise<FocusLockResult> {
   const capabilities = track.getCapabilities?.();
   const modes = capabilities?.focusMode;
-  if (!modes?.length) {
-    return false;
-  }
-  if (modes.includes('single-shot')) {
-    await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as FocusConstraintSet] });
-    return true;
-  }
   const settings = track.getSettings?.();
-  if (modes.includes('manual') && typeof settings?.focusDistance === 'number' &&
-      Number.isFinite(settings.focusDistance) && settings.focusDistance > 0) {
-    const range = capabilities?.focusDistance;
-    const min = typeof range?.min === 'number' ? range.min : settings.focusDistance;
-    const max = typeof range?.max === 'number' ? range.max : settings.focusDistance;
-    const focusDistance = Math.min(max, Math.max(min, settings.focusDistance));
-    await track.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance } as FocusConstraintSet] });
-    return true;
+
+  // Strategy 1: Native single-shot focus mode (best - camera handles it)
+  if (modes?.includes('single-shot')) {
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as FocusConstraintSet] });
+      return { success: true, strategy: 'single-shot', message: 'Focus locked via single-shot autofocus' };
+    } catch (e) {
+      // Fall through to next strategy
+    }
   }
-  return false;
+
+  // Strategy 2: Manual focus distance at optimal 30cm (if supported)
+  if (modes?.includes('manual') && typeof settings?.focusDistance === 'number' &&
+      Number.isFinite(settings.focusDistance) && settings.focusDistance > 0) {
+    try {
+      const range = capabilities?.focusDistance;
+      const min = typeof range?.min === 'number' ? range.min : 0.1;
+      const max = typeof range?.max === 'number' ? range.max : 1.0;
+      const optimalDistance = 0.30; // 30cm optimal for optical transfer
+      const focusDistance = Math.min(max, Math.max(min, optimalDistance));
+      await track.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance } as FocusConstraintSet] });
+      return { success: true, strategy: 'manual-distance', message: `Focus locked at ${Math.round(focusDistance * 100)}cm (manual)` };
+    } catch (e) {
+      // Fall through to next strategy
+    }
+  }
+
+  // Strategy 3: Trigger single-shot then resume continuous (fallback)
+  if (modes?.includes('single-shot') && modes?.includes('continuous')) {
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as FocusConstraintSet] });
+      await waitMs(100);
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as FocusConstraintSet] });
+      return { success: true, strategy: 'continuous-fallback', message: 'Focus refreshed via single-shot trigger' };
+    } catch (e) {
+      // Fall through
+    }
+  }
+
+  return { success: false, strategy: 'none', message: 'Focus lock not supported on this camera' };
 }
 
 export async function triggerRefocus(track: AutofocusTrack): Promise<boolean> {

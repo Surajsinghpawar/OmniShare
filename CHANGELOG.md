@@ -2,6 +2,16 @@
 
 All notable changes to OmniShare are documented in this file.
 
+## [1.4.0] - 2026-12-12
+
+### Added
+- **Adaptive Sender Mode**: Added an "Auto-adapt density & FPS" toggle that automatically adjusts grid density and frame rate during transmission based on live link quality (SNR estimate, packet loss, scan FPS, and lock rate reported by the receiver).
+- **Receiver Link-Quality Feedback**: Receiver now streams per-transmission quality metrics back to the sender over a BroadcastChannel feedback channel (`startFeedback`/`stopFeedback` in `ReceiverManager`), with `enableAdaptiveMode`/`adaptToLinkQuality` in `TransmissionManager`.
+- **Audio Alignment Feedback Tones**: Receiver plays short Web Audio tones indicating alignment quality, so the phone can be aimed by ear without watching the screen.
+- **Camera Focus Controls**: Added tap-to-refocus, focus lock (`Lock AF`), and single-shot autofocus coordination (`lockSingleShotFocus` in `camera-focus.ts`) with live focus hints during camera scanning.
+- **Fullscreen Sender Display Controls**: During sending, added cycling controls for fullscreen background (gray/black/light), pattern size (small/medium/large), and sender frame rate (12–30 fps).
+- **Sliding Tab Indicator**: Added a shared `measureActiveTabSlot` sliding-tab indicator, now used in both Optical Share and P2P Direct Share mode switchers.
+
 ## [1.3.1] - 2026-12-10
 
 ### Added

@@ -12,11 +12,17 @@
       </div>
 
       <div class="hero-controls">
-        <div class="mode-switcher" role="tablist" aria-label="Transfer role">
+        <div class="mode-switcher" #modeSwitcher role="tablist" aria-label="Transfer role">
+          <!-- Animated sliding indicator -->
+          <span class="mode-indicator"
+            [style.transform]="'translateX(' + modeIndicator().left + 'px)'"
+            [style.width]="modeIndicator().width + 'px'"
+            aria-hidden="true"></span>
+
           <button
             type="button"
             role="tab"
-            class="mode-tab"
+            class="mode-tab" #modeTab
             [class.active]="viewMode() === 'send'"
             [attr.aria-selected]="viewMode() === 'send'"
             (click)="setViewMode('send')"
@@ -30,7 +36,7 @@
           <button
             type="button"
             role="tab"
-            class="mode-tab"
+            class="mode-tab" #modeTab
             [class.active]="viewMode() === 'receive'"
             [attr.aria-selected]="viewMode() === 'receive'"
             (click)="setViewMode('receive')"
@@ -44,7 +50,7 @@
           <button
             type="button"
             role="tab"
-            class="mode-tab split-only"
+            class="mode-tab split-only" #modeTab
             [class.active]="viewMode() === 'split'"
             [attr.aria-selected]="viewMode() === 'split'"
             (click)="setViewMode('split')"
@@ -225,72 +231,112 @@
       </div>
 
       <div class="signal-toolbar">
-        <div class="segmented-mini" role="group" aria-label="Optical send signal mode">
+        <div class="signal-mode-toggle" role="group" aria-label="Optical signal mode">
           <button
             type="button"
+            class="signal-mode-btn"
             [class.active]="sendSignalMode() === 'bw'"
             [disabled]="sending()"
             (click)="onSendSignalModeChange('bw')"
+            title="Black & White: works at any distance, easier to scan"
           >
-            B/W
+            <span class="signal-icon bw" aria-hidden="true"><mat-icon>circle</mat-icon></span>
+            <span>B/W</span>
+            <span class="signal-badge">Balanced</span>
           </button>
           <button
             type="button"
+            class="signal-mode-btn"
             [class.active]="sendSignalMode() === 'color'"
             [disabled]="sending()"
             (click)="onSendSignalModeChange('color')"
+            title="Color RGB: 3-5× faster, needs good lighting & 2× zoom"
           >
-            <span class="rgb-dot" aria-hidden="true"></span>
-            Color RGB
+            <span class="signal-icon color" aria-hidden="true"><mat-icon>palette</mat-icon></span>
+            <span>Color RGB</span>
+            <span class="signal-badge">Fast</span>
           </button>
         </div>
 
         <button
           type="button"
-          class="tune-pill"
+          class="settings-btn"
           [class.active]="showAdvancedOptions()"
           (click)="toggleAdvancedOptions()"
           [attr.aria-expanded]="showAdvancedOptions()"
+          aria-label="Advanced settings"
+          title="Density, frame rate, auto-adapt"
         >
-          <mat-icon>tune</mat-icon>
-          <span>{{ gridDensityLabel() }} · {{ sender.frameRate() }} fps</span>
+          <mat-icon>{{ showAdvancedOptions() ? 'settings' : 'tune' }}</mat-icon>
+          <span class="settings-label">{{ gridDensityLabel() }} · {{ sender.frameRate() }} fps</span>
           <mat-icon class="chevron">{{ showAdvancedOptions() ? 'expand_less' : 'expand_more' }}</mat-icon>
         </button>
       </div>
 
       @if (showAdvancedOptions()) {
         <div class="tuning-panel os-slide-down">
+          <!-- Adaptive mode - moved to top for visibility -->
+          <div class="adaptive-toggle-row">
+            <label class="adaptive-toggle">
+              <input type="checkbox" [checked]="adaptiveMode()" (change)="toggleAdaptiveMode($event)" [disabled]="sending()" />
+              <span class="adaptive-slider"></span>
+              <span class="adaptive-label">
+                <span class="adaptive-text">Auto-adapt density &amp; FPS</span>
+                <span class="adaptive-hint">Automatically adjusts for best speed based on link quality</span>
+              </span>
+              @if (adaptiveMode() && linkQuality(); as q) {
+                <span class="adaptive-status mono">
+                  SNR {{ q.snrEstimate }} · Loss {{ q.packetLoss }}% · {{ q.scanFps }} fps
+                </span>
+              }
+            </label>
+          </div>
+
+          <div class="divider" aria-hidden="true"></div>
+
           @if (sendSignalMode() === 'bw') {
-            <div class="density-group" role="group" aria-label="Optical frame density">
+            <div class="density-group" role="group" aria-label="Optical frame density (B/W)">
               <button
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'standard'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('standard')"
+                title="Easiest to scan, works at any distance"
               >
-                <strong>Standard</strong>
-                <span>832 B/f · Easy lock</span>
+                <span class="density-icon">◉</span>
+                <div>
+                  <strong>Standard</strong>
+                  <span class="density-desc">Easy lock · 832 B/frame</span>
+                </div>
               </button>
               <button
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'turbo'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('turbo')"
+                title="Good balance of speed and reliability"
               >
-                <strong>Turbo</strong>
-                <span>1.28 KB/f · Balanced</span>
+                <span class="density-icon">◉◉</span>
+                <div>
+                  <strong>Turbo</strong>
+                  <span class="density-desc">Balanced · 1.28 KB/frame</span>
+                </div>
               </button>
               <button
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'ultra'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('ultra')"
+                title="Dense, needs steady hand"
               >
-                <strong>Ultra</strong>
-                <span>2.05 KB/f · Dense</span>
+                <span class="density-icon">◉◉◉</span>
+                <div>
+                  <strong>Ultra</strong>
+                  <span class="density-desc">Dense · 2.05 KB/frame</span>
+                </div>
               </button>
             </div>
           } @else {
@@ -299,44 +345,57 @@
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'hyper'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('hyper')"
+                title="Most reliable color mode"
               >
-                <strong>Hyper RGB</strong>
-                <span>2.43 KB/f · Reliable</span>
+                <span class="density-icon color">▣</span>
+                <div>
+                  <strong>Hyper RGB</strong>
+                  <span class="density-desc">Reliable · 2.43 KB/frame</span>
+                </div>
               </button>
               <button
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'mega'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('mega')"
+                title="Fast color, good for most uses"
               >
-                <strong>Mega RGB</strong>
-                <span>3.65 KB/f · Fast</span>
+                <span class="density-icon color">▣▣</span>
+                <div>
+                  <strong>Mega RGB</strong>
+                  <span class="density-desc">Fast · 3.65 KB/frame</span>
+                </div>
               </button>
               <button
                 type="button"
                 class="density-card"
                 [class.active]="gridDensity() === 'max'"
-                [disabled]="sending()"
+                [disabled]="sending() || adaptiveMode()"
                 (click)="onGridDensityChange('max')"
+                title="Maximum speed, needs perfect alignment & 2× zoom"
               >
-                <strong>Max RGB</strong>
-                <span>4.61 KB/f · Largest</span>
+                <span class="density-icon color">▣▣▣</span>
+                <div>
+                  <strong>Max RGB</strong>
+                  <span class="density-desc">Fastest · 4.61 KB/frame</span>
+                </div>
               </button>
             </div>
           }
           <div class="fps-pills-row">
-            <span>Frame rate</span>
+            <span class="fps-label">Frame rate</span>
             <div class="fps-pills" role="group" aria-label="Optical display frame rate">
               @for (fps of frameRateOptions; track fps) {
                 <button
                   type="button"
                   [class.active]="sender.frameRate() === fps"
+                  [disabled]="adaptiveMode()"
                   (click)="setFrameRateValue(fps)"
                 >
-                  {{ fps }}
+                  {{ fps }} fps
                 </button>
               }
             </div>
@@ -390,29 +449,70 @@
               </div>
             }
             @if (sending()) {
+              <div class="alignment-guide" [class.visible]="true" aria-hidden="true">
+                <!-- Corner alignment brackets -->
+                <div class="corner-bracket tl" aria-hidden="true"></div>
+                <div class="corner-bracket tr" aria-hidden="true"></div>
+                <div class="corner-bracket br" aria-hidden="true"></div>
+                <div class="corner-bracket bl" aria-hidden="true"></div>
+
+                <!-- Center crosshair for distance estimation -->
+                <div class="center-crosshair" aria-hidden="true">
+                  <div class="crosshair-ring" [class.optimal]="isDistanceOptimal()" [class.marginal]="isDistanceMarginal()" [class.poor]="isDistancePoor()"></div>
+                  <div class="crosshair-lines" aria-hidden="true"></div>
+                </div>
+
+                <!-- Distance indicator bar -->
+                <div class="distance-indicator" aria-label="Camera distance guide">
+                  <div class="distance-bar-bg">
+                    <div class="distance-bar-fill" [style.width.%]="distanceFillPercent()"></div>
+                    <div class="distance-zones">
+                      <span class="zone zone-close" [class.active]="isDistancePoor()"></span>
+                      <span class="zone zone-optimal" [class.active]="isDistanceOptimal()"></span>
+                      <span class="zone zone-far" [class.active]="isDistanceMarginal() && !isDistanceOptimal()"></span>
+                    </div>
+                  </div>
+                  <div class="distance-labels">
+                    <span class="label-close">Too close</span>
+                    <span class="label-optimal">Optimal 25–35 cm</span>
+                    <span class="label-far">Too far</span>
+                  </div>
+                </div>
+              </div>
               <div class="display-stop">
                 <span class="hud-status">
                   <span class="hud-dot"></span>
                   {{ sender.sourcePacketsSent() }} / {{ sender.manifest()?.sourcePacketCount }} pkts · {{ sender.actualFps() ?? sender.frameRate() }} fps · {{ formatDuration(senderElapsedSeconds()) }}
                 </span>
                 <div class="display-controls">
-                  <select class="fullscreen-fps" aria-label="Fullscreen background" (change)="onFullscreenBackgroundChange($event)">
-                    <option value="gray" [selected]="fullscreenBackground() === 'gray'">Bg: Gray</option>
-                    <option value="black" [selected]="fullscreenBackground() === 'black'">Bg: Black</option>
-                    <option value="light" [selected]="fullscreenBackground() === 'light'">Bg: Light</option>
-                  </select>
-                  <select class="fullscreen-fps" aria-label="Optical pattern size" (change)="onFullscreenSizeChange($event)">
-                    <option value="small" [selected]="fullscreenPatternSize() === 'small'">Size: Small</option>
-                    <option value="medium" [selected]="fullscreenPatternSize() === 'medium'">Size: Medium</option>
-                    <option value="large" [selected]="fullscreenPatternSize() === 'large'">Size: Large</option>
-                  </select>
-                  <select class="fullscreen-fps" aria-label="Optical display frame rate while sending" (change)="onFrameRateChange($event)">
-                    <option value="12" [selected]="sender.frameRate() === 12">12 fps</option>
-                    <option value="15" [selected]="sender.frameRate() === 15">15 fps</option>
-                    <option value="20" [selected]="sender.frameRate() === 20">20 fps</option>
-                    <option value="24" [selected]="sender.frameRate() === 24">24 fps</option>
-                    <option value="30" [selected]="sender.frameRate() === 30">30 fps</option>
-                  </select>
+                  <button
+                    type="button"
+                    class="hud-icon-btn"
+                    (click)="cycleFullscreenBackground()"
+                    [attr.aria-label]="'Background: ' + fullscreenBackground()"
+                    title="Background: {{ fullscreenBackground() }}"
+                  >
+                    <mat-icon>{{ fullscreenBackground() === 'gray' ? 'circle' : fullscreenBackground() === 'black' ? 'lens' : 'wb_sunny' }}</mat-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="hud-icon-btn"
+                    (click)="cyclePatternSize()"
+                    [attr.aria-label]="'Pattern size: ' + fullscreenPatternSize()"
+                    title="Size: {{ fullscreenPatternSize() }}"
+                  >
+                    <mat-icon>{{ fullscreenPatternSize() === 'small' ? 'crop_free' : fullscreenPatternSize() === 'medium' ? 'crop_16_9' : 'crop' }}</mat-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="hud-icon-btn"
+                    (click)="cycleFrameRate()"
+                    [attr.aria-label]="'Frame rate: ' + sender.frameRate() + ' fps'"
+                    title="{{ sender.frameRate() }} fps"
+                  >
+                    <mat-icon>speed</mat-icon>
+                    <span class="hud-fps">{{ sender.frameRate() }}</span>
+                  </button>
                   <button type="button" class="hud-stop-btn" (click)="stopTransmission()">
                     <mat-icon>stop</mat-icon> Stop
                   </button>
@@ -421,6 +521,7 @@
             }
           </div>
 
+          <!-- Launch button (shown when not sending) -->
           @if (!sending()) {
             <button type="button" class="primary-button os-cta" (click)="startTransmission()">
               <mat-icon>fullscreen</mat-icon>
@@ -466,10 +567,14 @@
           class="mode-badge-btn"
           [class.is-color]="receiveMode() === 'color'"
           (click)="onReceiveModeChange(receiveMode() === 'color' ? 'bw' : 'color')"
-          title="Click to switch scanner mode manually (auto-switches automatically)"
+          title="Auto-detects B/W & Color. Click to force mode."
         >
           <span class="badge-dot" aria-hidden="true"></span>
-          <span>{{ receiveMode() === 'color' ? 'Color RGB' : 'B/W Auto' }}</span>
+          <span class="mode-badge-label">
+            <mat-icon class="mode-icon">{{ receiveMode() === 'color' ? 'palette' : 'circle' }}</mat-icon>
+            {{ receiveMode() === 'color' ? 'Color RGB' : 'B/W Auto' }}
+          </span>
+          <mat-icon class="mode-hint" aria-hidden="true">keyboard_arrow_down</mat-icon>
         </button>
       </div>
 

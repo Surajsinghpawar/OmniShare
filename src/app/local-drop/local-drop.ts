@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, OnDestroy, QueryList, ViewChild, ViewChildren, computed, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { Router } from '@angular/router';
 import { CameraFrameProcessor } from '../optical-share/camera-frame-processor';
@@ -9,6 +9,8 @@ import {
 } from '../optical-share/optical-frame';
 import { formatBytes, safeFilename } from '../optical-share/optical-helpers';
 import { PendingTransferService } from '../shared/pending-transfer.service';
+import type { Subscription } from 'rxjs';
+import { measureActiveTabSlot } from '../shared/sliding-tab-indicator';
 import {
   ReceivedWebrtcFile,
   TOKEN_PREFIX,
@@ -27,11 +29,14 @@ import {
   templateUrl: './local-drop.html',
   styleUrl: './local-drop.scss',
 })
-export class LocalDrop implements OnDestroy {
+export class LocalDrop implements OnDestroy, AfterViewInit {
   @ViewChild('pairCanvas') private pairCanvas?: ElementRef<HTMLCanvasElement>;
   @ViewChild('scanVideo') private scanVideo?: ElementRef<HTMLVideoElement>;
+  @ViewChild('lanModeSwitcher') private lanModeSwitcher?: ElementRef<HTMLElement>;
+  @ViewChildren('lanModeTab') private lanModeTabs?: QueryList<ElementRef<HTMLElement>>;
 
   readonly role = signal<WebrtcRole>('send');
+  readonly lanModeIndicator = signal<{ left: number; width: number }>({ left: 0, width: 0 });
   readonly selectedFiles = signal<ReadonlyArray<File>>([]);
   readonly isDragging = signal(false);
   readonly roomPin = signal('');
@@ -57,6 +62,8 @@ export class LocalDrop implements OnDestroy {
   private cameraStream: MediaStream | null = null;
   private broadcastChannel: BroadcastChannel | null = null;
   private copyTimer: number | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private lanTabChanges: Subscription | null | undefined = null;
 
   setRole(role: WebrtcRole): void {
     if (this.role() === role) {
@@ -65,6 +72,19 @@ export class LocalDrop implements OnDestroy {
     this.stopScanner();
     this.role.set(role);
     this.localError.set('');
+    requestAnimationFrame(() => this.refreshLanIndicator());
+  }
+
+  /** Measure the active tab so the sliding indicator tracks the real rendered size. */
+  refreshLanIndicator(): void {
+    if (!this.lanModeSwitcher || !this.lanModeTabs) return;
+    const slot = measureActiveTabSlot(this.lanModeTabs, this.lanModeSwitcher, ['send', 'receive'].indexOf(this.role()));
+    if (slot) this.lanModeIndicator.set(slot);
+  }
+
+  private observeLanTabs(): void {
+    this.lanTabChanges?.unsubscribe();
+    this.lanTabChanges = this.lanModeTabs?.changes.subscribe(() => this.refreshLanIndicator());
   }
 
   toggleStunAssist(): void {
@@ -315,7 +335,18 @@ export class LocalDrop implements OnDestroy {
     return formatBytes(bytes);
   }
 
+  ngAfterViewInit(): void {
+    this.refreshLanIndicator();
+    this.observeLanTabs();
+    this.resizeObserver = new ResizeObserver(() => this.refreshLanIndicator());
+    if (this.lanModeSwitcher) {
+      this.resizeObserver.observe(this.lanModeSwitcher.nativeElement);
+    }
+  }
+
   ngOnDestroy(): void {
+    this.lanTabChanges?.unsubscribe();
+    this.resizeObserver?.disconnect();
     if (this.copyTimer !== null) {
       window.clearTimeout(this.copyTimer);
     }

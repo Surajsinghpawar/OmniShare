@@ -14,6 +14,16 @@ import { TransferWorkerService } from './transfer-worker.service';
 
 export type ReceiverStatus = 'idle' | 'scanning' | 'receiving' | 'decrypting' | 'complete' | 'error';
 
+type AudioQuality = 'good' | 'fair' | 'poor' | 'none';
+
+interface AudioFeedbackState {
+  audioCtx: AudioContext | null;
+  oscillator: OscillatorNode | null;
+  gainNode: GainNode | null;
+  lastPlayed: number;
+  lastQuality: AudioQuality;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ReceiverManager {
   readonly status = signal<ReceiverStatus>('idle');
@@ -74,6 +84,31 @@ export class ReceiverManager {
     }
     return Math.ceil(seconds * (1 - progress) / progress);
   });
+
+  // Link quality metrics for adaptive feedback
+  readonly linkQuality = computed(() => {
+    const manifest = this.manifest();
+    if (!manifest || this.status() !== 'receiving') return null;
+
+    const totalFrames = this.framesScanned();
+    const validFrames = this.framesReceived();
+    const packetLoss = totalFrames > 0 ? 1 - validFrames / totalFrames : 1;
+    const scanFps = this.scanFps() ?? 0;
+
+    // Estimate SNR from lock rate and frame rate
+    const lockRate = totalFrames > 0 ? validFrames / totalFrames : 0;
+    const snrEstimate = Math.min(100, lockRate * 100 + scanFps * 2); // 0-100 scale
+
+    return {
+      packetLoss: Math.round(packetLoss * 1000) / 10, // percentage with 0.1% precision
+      lockRate: Math.round(lockRate * 1000) / 10,
+      scanFps: Math.round(scanFps * 10) / 10,
+      snrEstimate: Math.round(snrEstimate),
+      throughputKbps: this.throughputKbps(),
+      missingPackets: manifest.sourcePacketCount - this.recoveredPackets(),
+    };
+  });
+
   readonly result = signal<Blob | null>(null);
   readonly errorMessage = signal('');
 
@@ -88,7 +123,112 @@ export class ReceiverManager {
   private receivingStartedAt = 0;
   private generation = 0;
 
+  // Audio feedback for hands-free alignment
+  private audioFeedback: AudioFeedbackState = {
+    audioCtx: null,
+    oscillator: null,
+    gainNode: null,
+    lastPlayed: 0,
+    lastQuality: 'none',
+  };
+
   constructor(private readonly transferWorker: TransferWorkerService) {}
+
+  // Feedback channel for adaptive sender (BroadcastChannel for same-tab, designed for optical backchannel)
+  private feedbackChannel: BroadcastChannel | null = null;
+  private feedbackIntervalId: number | null = null;
+
+  /** Start sending link quality feedback to sender */
+  startFeedback(transmissionId: Uint8Array): void {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channelName = `omnishare-feedback-${Array.from(transmissionId).map(b => b.toString(16).padStart(2, '0')).join('')}`;
+    this.feedbackChannel = new BroadcastChannel(channelName);
+
+    // Send feedback every 500ms while receiving
+    this.feedbackIntervalId = window.setInterval(() => {
+      if (this.status() === 'receiving' && this.feedbackChannel && this.manifest()) {
+        const quality = this.linkQuality();
+        if (quality) {
+          this.feedbackChannel.postMessage({
+            type: 'link-quality',
+            transmissionId: Array.from(transmissionId),
+            ...quality,
+            timestamp: Date.now(),
+          });
+        }
+      }
+    }, 500);
+  }
+
+  /** Stop sending feedback */
+  stopFeedback(): void {
+    if (this.feedbackIntervalId !== null) {
+      window.clearInterval(this.feedbackIntervalId);
+      this.feedbackIntervalId = null;
+    }
+    this.feedbackChannel?.close();
+    this.feedbackChannel = null;
+  }
+
+  /** Initialize Web Audio API context for alignment feedback tones */
+  private initAudioFeedback(): void {
+    if (typeof AudioContext === 'undefined' || this.audioFeedback.audioCtx) {
+      return;
+    }
+    try {
+      const ctx = new AudioContext();
+      this.audioFeedback.audioCtx = ctx;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.15; // Low volume, non-intrusive
+      gain.connect(ctx.destination);
+      this.audioFeedback.gainNode = gain;
+    } catch {
+      // AudioContext unavailable (e.g., blocked by autoplay policy)
+      this.audioFeedback.audioCtx = null;
+    }
+  }
+
+  /** Play a short tone indicating alignment quality */
+  private playAlignmentTone(quality: AudioQuality): void {
+    const ctx = this.audioFeedback.audioCtx;
+    const gain = this.audioFeedback.gainNode;
+    if (!ctx || !gain) return;
+
+    const now = ctx.currentTime;
+    // Throttle: don't play more than once per 300ms
+    if (now - this.audioFeedback.lastPlayed < 0.3) return;
+    if (quality === this.audioFeedback.lastQuality) return;
+
+    try {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      // Frequency maps to quality: good=880Hz (A5), fair=660Hz (E5), poor=440Hz (A4)
+      osc.frequency.value = quality === 'good' ? 880 : quality === 'fair' ? 660 : 440;
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.08); // 80ms tone
+      this.audioFeedback.oscillator = osc;
+      this.audioFeedback.lastPlayed = now;
+      this.audioFeedback.lastQuality = quality;
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  /** Determine alignment quality from scan metrics */
+  private computeAlignmentQuality(): AudioQuality {
+    const fps = this.scanFps();
+    const framesScanned = this.framesScanned();
+    const framesReceived = this.framesReceived();
+
+    if (framesScanned < 10) return 'none'; // Not enough data yet
+
+    const lockRate = framesReceived / framesScanned;
+
+    if (lockRate >= 0.6 && (fps ?? 0) >= 20) return 'good';
+    if (lockRate >= 0.3 && (fps ?? 0) >= 15) return 'fair';
+    return 'poor';
+  }
 
   start(passphrase: string): void {
     if (passphrase.length < 1) {
@@ -172,12 +312,20 @@ export class ReceiverManager {
     if (this.status() === 'scanning' || this.status() === 'receiving') {
       this.elapsedMilliseconds.set(Date.now() - this.startedAt);
     }
+
+    // Audio feedback for hands-free alignment (throttled inside playAlignmentTone)
+    if ((this.status() === 'scanning' || this.status() === 'receiving') && this.scanFps() !== null) {
+      this.initAudioFeedback();
+      this.playAlignmentTone(this.computeAlignmentQuality());
+    }
   }
 
   stop(): void {
     this.generation++;
     this.passphrase = '';
     this.transferWorker.cancelPending('decrypt');
+    this.stopFeedback();
+    this.cleanupAudioFeedback();
     if (this.status() === 'scanning' || this.status() === 'receiving' || this.status() === 'decrypting') {
       this.status.set('idle');
       this.phase.set('Scanning stopped.');
@@ -209,6 +357,22 @@ export class ReceiverManager {
     this.receivingStartedAt = 0;
     this.status.set('idle');
     this.phase.set('Point the camera at the sender screen.');
+  }
+
+  private cleanupAudioFeedback(): void {
+    try {
+      this.audioFeedback.oscillator?.stop();
+    } catch {}
+    try {
+      this.audioFeedback.audioCtx?.close();
+    } catch {}
+    this.audioFeedback = {
+      audioCtx: null,
+      oscillator: null,
+      gainNode: null,
+      lastPlayed: 0,
+      lastQuality: 'none',
+    };
   }
 
   private acceptHeaderPacket(packet: ReturnType<typeof decodePacket>): void {
@@ -257,6 +421,8 @@ export class ReceiverManager {
       this.receivingStartedAt = Date.now();
       this.status.set('receiving');
       this.phase.set('Receiving encrypted file data.');
+      // Start sending link quality feedback to sender
+      this.startFeedback(manifest.transmissionId);
     } catch (error) {
       this.errorMessage.set(error instanceof Error ? error.message : 'Invalid transfer header.');
       this.headerParts.clear();
@@ -274,6 +440,8 @@ export class ReceiverManager {
     const currentGeneration = this.generation;
     this.status.set('decrypting');
     this.phase.set('Reconstructing encrypted payload.');
+    // Stop feedback when decoding starts (transfer effectively complete)
+    this.stopFeedback();
     try {
       const encrypted = decoder.assemble(manifest.encryptedSize);
       decoder.clear();
@@ -308,7 +476,7 @@ export class ReceiverManager {
   }
 }
 
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
+export function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   if (left.length !== right.length) {
     return false;
   }

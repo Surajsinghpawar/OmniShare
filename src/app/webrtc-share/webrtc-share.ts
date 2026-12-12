@@ -1,6 +1,8 @@
-import { Component, OnDestroy, OnInit, computed, effect, inject, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, OnDestroy, OnInit, QueryList, ViewChild, ViewChildren, computed, effect, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { Router } from '@angular/router';
+import type { Subscription } from 'rxjs';
+import { measureActiveTabSlot } from '../shared/sliding-tab-indicator';
 import {
   MAX_TEXT_PREVIEW_BYTES,
   formatBytes,
@@ -31,8 +33,12 @@ import {
   templateUrl: './webrtc-share.html',
   styleUrl: './webrtc-share.scss',
 })
-export class WebrtcShare implements OnInit, OnDestroy {
+export class WebrtcShare implements OnInit, OnDestroy, AfterViewInit {
+  @ViewChild('webrtcModeSwitcher') private webrtcModeSwitcher?: ElementRef<HTMLElement>;
+  @ViewChildren('webrtcModeTab') private webrtcModeTabs?: QueryList<ElementRef<HTMLElement>>;
+
   readonly role = signal<WebrtcRole>('send');
+  readonly webrtcModeIndicator = signal<{ left: number; width: number }>({ left: 0, width: 0 });
   readonly pairingMode = signal<'room' | 'manual'>('room');
   readonly sendInputKind = signal<'file' | 'note'>('file');
   readonly selectedFiles = signal<ReadonlyArray<File>>([]);
@@ -73,6 +79,8 @@ export class WebrtcShare implements OnInit, OnDestroy {
   );
 
   private copyTimer: number | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private webrtcTabChanges: Subscription | null | undefined = null;
   private lastPreviewFile: Blob | null = null;
   private readonly router = inject(Router);
   private readonly pendingTransfer = inject(PendingTransferService);
@@ -87,6 +95,15 @@ export class WebrtcShare implements OnInit, OnDestroy {
         this.lastPreviewFile = null;
       }
     });
+  }
+
+  ngAfterViewInit(): void {
+    this.refreshWebrtcIndicator();
+    this.observeWebrtcTabs();
+    this.resizeObserver = new ResizeObserver(() => this.refreshWebrtcIndicator());
+    if (this.webrtcModeSwitcher) {
+      this.resizeObserver.observe(this.webrtcModeSwitcher.nativeElement);
+    }
   }
 
   ngOnInit(): void {
@@ -121,6 +138,7 @@ export class WebrtcShare implements OnInit, OnDestroy {
     }
     this.role.set(role);
     this.localError.set('');
+    requestAnimationFrame(() => this.refreshWebrtcIndicator());
   }
 
   setPairingMode(mode: 'room' | 'manual'): void {
@@ -338,6 +356,18 @@ export class WebrtcShare implements OnInit, OnDestroy {
     } catch {
       // Ignore clipboard write errors.
     }
+  }
+
+  /** Measure the active tab so the sliding indicator tracks the real rendered size. */
+  refreshWebrtcIndicator(): void {
+    if (!this.webrtcModeSwitcher || !this.webrtcModeTabs) return;
+    const slot = measureActiveTabSlot(this.webrtcModeTabs, this.webrtcModeSwitcher, ['send', 'receive'].indexOf(this.role()));
+    if (slot) this.webrtcModeIndicator.set(slot);
+  }
+
+  private observeWebrtcTabs(): void {
+    this.webrtcTabChanges?.unsubscribe();
+    this.webrtcTabChanges = this.webrtcModeTabs?.changes.subscribe(() => this.refreshWebrtcIndicator());
   }
 
   downloadFile(file: ReceivedWebrtcFile): void {

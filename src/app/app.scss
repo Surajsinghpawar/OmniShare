@@ -124,8 +124,8 @@
   }
 
   &.active {
-    background: var(--app-surface);
-    color: var(--app-accent);
+    background: var(--app-accent-soft);
+    color: var(--app-accent-text);
     box-shadow: var(--app-shadow-sm);
   }
 }

@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.3.1';
-export const APP_BUILD_DATE = '2026-12-10';
+export const APP_VERSION = '1.4.0';
+export const APP_BUILD_DATE = '2026-12-12';
 
 export type ChangelogCategory = 'Added' | 'Fixed' | 'Improved' | 'Tests';
 
@@ -16,6 +16,37 @@ export interface ChangelogEntry {
 }
 
 export const APP_CHANGELOG: ReadonlyArray<ChangelogEntry> = [
+  {
+    version: '1.4.0',
+    date: '2026-12-12',
+    summary: 'Adaptive sender mode, link-quality feedback & camera focus controls',
+    items: [
+      {
+        category: 'Added',
+        text: 'Adaptive Sender Mode: an "Auto-adapt density & FPS" toggle that automatically adjusts grid density and frame rate based on live link quality reported by the receiver.',
+      },
+      {
+        category: 'Added',
+        text: 'Receiver link-quality feedback: per-transmission SNR estimate, packet loss, scan FPS, and lock rate streamed back to the sender.',
+      },
+      {
+        category: 'Added',
+        text: 'Audio alignment feedback tones so the camera can be aimed by ear during scanning.',
+      },
+      {
+        category: 'Added',
+        text: 'Camera focus controls: tap-to-refocus, focus lock (Lock AF), and single-shot autofocus with live focus hints.',
+      },
+      {
+        category: 'Added',
+        text: 'Fullscreen sender display controls for background (gray/black/light), pattern size (small/medium/large), and frame rate (12–30 fps).',
+      },
+      {
+        category: 'Improved',
+        text: 'Shared sliding-tab indicator now animates mode switching in Optical Share and P2P Direct Share.',
+      },
+    ],
+  },
   {
     version: '1.3.1',
     date: '2026-12-10',

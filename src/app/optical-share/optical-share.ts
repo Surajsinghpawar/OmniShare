@@ -1,10 +1,11 @@
-import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
+import { Component, ElementRef, AfterViewInit, OnDestroy, OnInit, QueryList, ViewChild, ViewChildren, computed, effect, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { CameraColorProcessor } from './camera-color-processor';
 import { CameraFrameProcessor } from './camera-frame-processor';
 import {
   applyHardwareZoom,
   lockSingleShotFocus,
+  FocusLockResult,
   requestContinuousAutofocus,
   triggerRefocus,
 } from './camera-focus';
@@ -21,6 +22,8 @@ import { MAX_TRANSFER_SIZE } from './optical-protocol';
 import { ReceiverManager } from './receiver-manager';
 import { OpticalTransmissionDensity, SenderFrameRate, TransmissionManager } from './transmission-manager';
 import { PendingTransferService } from '../shared/pending-transfer.service';
+import type { Subscription } from 'rxjs';
+import { measureActiveTabSlot } from '../shared/sliding-tab-indicator';
 
 export type FullscreenPatternSize = 'small' | 'medium' | 'large';
 export type FullscreenBackground = 'gray' | 'black' | 'light';
@@ -51,8 +54,11 @@ export class OpticalShare implements OnInit, OnDestroy {
   @ViewChild('cameraStage') private cameraStage?: ElementRef<HTMLElement>;
   @ViewChild('transmitCanvas') private transmitCanvas?: ElementRef<HTMLCanvasElement>;
   @ViewChild('senderDisplay') private senderDisplay?: ElementRef<HTMLElement>;
+  @ViewChild('modeSwitcher') private modeSwitcher?: ElementRef<HTMLElement>;
+  @ViewChildren('modeTab') private modeTabs?: QueryList<ElementRef<HTMLElement>>;
 
   readonly viewMode = signal<OpticalViewMode>('send');
+  readonly modeIndicator = signal<{ left: number; width: number }>({ left: 0, width: 0 });
   readonly sendInputKind = signal<SendInputKind>('file');
   readonly selectedFile = signal<File | null>(null);
   readonly noteFilename = signal('note.txt');
@@ -149,6 +155,47 @@ export class OpticalShare implements OnInit, OnDestroy {
     };
   });
 
+  // Adaptive mode for automatic density/FPS adjustment based on receiver feedback
+  readonly adaptiveMode = computed(() => this.sender.adaptiveMode());
+  readonly linkQuality = computed(() => this.sender.linkQuality());
+
+  // Distance estimation for alignment guide (sender side)
+  // Uses camera focus metadata to estimate optimal distance
+  readonly estimatedDistanceCm = computed(() => {
+    if (!this.cameraActive()) return null;
+    const track = this.cameraStream?.getVideoTracks()[0];
+    if (!track) return null;
+    // focusDistance is non-standard; use type assertion for compatibility
+    const caps = track.getCapabilities?.() as MediaTrackCapabilities & { focusDistance?: { min?: number; max?: number; step?: number } } | undefined;
+    if (!caps?.focusDistance) return null;
+    // focusDistance is in meters, convert to cm
+    const settings = track.getSettings?.() as MediaTrackSettings & { focusDistance?: number } | undefined;
+    if (!settings?.focusDistance) return null;
+    return Math.round(settings.focusDistance * 100);
+  });
+
+  readonly isDistanceOptimal = computed(() => {
+    const dist = this.estimatedDistanceCm();
+    return dist !== null && dist >= 25 && dist <= 35;
+  });
+
+  readonly isDistanceMarginal = computed(() => {
+    const dist = this.estimatedDistanceCm();
+    return dist !== null && ((dist >= 20 && dist < 25) || (dist > 35 && dist <= 45));
+  });
+
+  readonly isDistancePoor = computed(() => {
+    const dist = this.estimatedDistanceCm();
+    return dist !== null && (dist < 20 || dist > 45);
+  });
+
+  readonly distanceFillPercent = computed(() => {
+    const dist = this.estimatedDistanceCm();
+    if (dist === null) return 50; // Unknown - show middle
+    // Map 15-50cm to 0-100%, clamp
+    return Math.max(0, Math.min(100, ((dist - 15) / 35) * 100));
+  });
+
   private cameraStream: MediaStream | null = null;
   private readonly cameraProcessor = inject(CameraFrameProcessor);
   private readonly colorProcessor = inject(CameraColorProcessor);
@@ -162,6 +209,8 @@ export class OpticalShare implements OnInit, OnDestroy {
   private wakeLockAcquisition: Promise<void> | null = null;
   private keepScreenOnRequested = false;
   private visibilityListenerAttached = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private modeTabChanges: Subscription | null | undefined = null;
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.keepScreenOnRequested) {
       void this.acquireWakeLock();
@@ -183,6 +232,15 @@ export class OpticalShare implements OnInit, OnDestroy {
         this.sending();
       this.setKeepScreenOn(shouldKeepScreenOn);
     });
+  }
+
+  ngAfterViewInit(): void {
+    this.refreshModeIndicator();
+    this.observeModeTabs();
+    this.resizeObserver = new ResizeObserver(() => this.refreshModeIndicator());
+    if (this.modeSwitcher) {
+      this.resizeObserver.observe(this.modeSwitcher.nativeElement);
+    }
   }
 
   ngOnInit(): void {
@@ -223,6 +281,20 @@ export class OpticalShare implements OnInit, OnDestroy {
     if (typeof window !== 'undefined') {
       window.localStorage.setItem('omnishare-optical-mode', mode);
     }
+    // Measure next frame so the new active tab is laid out before reading its rect.
+    requestAnimationFrame(() => this.refreshModeIndicator());
+  }
+
+  /** Measure the active tab so the sliding indicator tracks the real rendered size. */
+  refreshModeIndicator(): void {
+    if (!this.modeSwitcher || !this.modeTabs) return;
+    const slot = measureActiveTabSlot(this.modeTabs, this.modeSwitcher, ['send', 'receive', 'split'].indexOf(this.viewMode()));
+    if (slot) this.modeIndicator.set(slot);
+  }
+
+  private observeModeTabs(): void {
+    this.modeTabChanges?.unsubscribe();
+    this.modeTabChanges = this.modeTabs?.changes.subscribe(() => this.refreshModeIndicator());
   }
 
   setSendInputKind(kind: SendInputKind): void {
@@ -424,6 +496,8 @@ export class OpticalShare implements OnInit, OnDestroy {
       video.srcObject = this.cameraStream;
       await video.play();
       this.startActiveProcessor(video);
+      // Auto-set zoom for current receive mode (2x for Color RGB, 1.5x for B/W)
+      await this.setZoomForReceiveMode();
     } catch (error) {
       this.stopCameraPreview();
       this.receiver.stop();
@@ -499,11 +573,11 @@ export class OpticalShare implements OnInit, OnDestroy {
         await requestContinuousAutofocus(track);
         this.cameraFocusHint.set('Continuous autofocus resumed.');
       } else {
-        const locked = await lockSingleShotFocus(track);
-        this.focusLocked.set(locked);
-        this.cameraFocusHint.set(locked
-          ? 'Focus locked — tap Locked or Focus to resume autofocus.'
-          : 'Focus lock is not exposed on this camera; use Size: Small on the sender for easier focus.');
+        const result = await lockSingleShotFocus(track);
+        this.focusLocked.set(result.success);
+        this.cameraFocusHint.set(result.success
+          ? `Focus locked (${result.strategy}) — tap Locked or Focus to resume autofocus.`
+          : 'Focus lock not available; use Size: Small on sender, hold 25–35cm back.');
       }
     } catch {
       this.cameraFocusHint.set('Could not change focus lock on this camera.');
@@ -559,6 +633,15 @@ export class OpticalShare implements OnInit, OnDestroy {
     this.sender.setFrameRate(fps);
   }
 
+  toggleAdaptiveMode(event: Event): void {
+    const enabled = (event.target as HTMLInputElement).checked;
+    if (enabled) {
+      this.sender.enableAdaptiveMode();
+    } else {
+      this.sender.disableAdaptiveMode();
+    }
+  }
+
   onSendSignalModeChange(mode: OpticalSignalMode): void {
     if (this.sendSignalMode() === mode || this.sending()) {
       return;
@@ -577,6 +660,15 @@ export class OpticalShare implements OnInit, OnDestroy {
     }
   }
 
+  /** Auto-set camera zoom based on receive mode: 2x for Color RGB, 1.5x for B/W */
+  private async setZoomForReceiveMode(): Promise<void> {
+    if (!this.cameraActive()) return;
+    const targetZoom = this.receiveMode() === 'color' ? 2 : 1.5;
+    if (this.cameraZoom() !== targetZoom) {
+      await this.setCameraZoom(targetZoom);
+    }
+  }
+
   onReceiveModeChange(mode: OpticalSignalMode): void {
     if (this.receiveMode() === mode) {
       return;
@@ -591,6 +683,8 @@ export class OpticalShare implements OnInit, OnDestroy {
       this.activeCameraProcessor().setDigitalZoom(this.previewZoomScale());
       this.startActiveProcessor(video);
     }
+    // Auto-adjust zoom for the new mode
+    void this.setZoomForReceiveMode();
   }
 
   onGridDensityChange(density: OpticalTransmissionDensity): void {
@@ -655,6 +749,30 @@ export class OpticalShare implements OnInit, OnDestroy {
     }
   }
 
+  /** Cycle through fullscreen background options */
+  cycleFullscreenBackground(): void {
+    const order: FullscreenBackground[] = ['gray', 'black', 'light'];
+    const current = this.fullscreenBackground();
+    const idx = order.indexOf(current);
+    this.fullscreenBackground.set(order[(idx + 1) % order.length]);
+  }
+
+  /** Cycle through pattern size options */
+  cyclePatternSize(): void {
+    const order: FullscreenPatternSize[] = ['small', 'medium', 'large'];
+    const current = this.fullscreenPatternSize();
+    const idx = order.indexOf(current);
+    this.fullscreenPatternSize.set(order[(idx + 1) % order.length]);
+  }
+
+  /** Cycle through frame rate options */
+  cycleFrameRate(): void {
+    const order: SenderFrameRate[] = [12, 15, 20, 24, 30];
+    const current = this.sender.frameRate();
+    const idx = order.indexOf(current);
+    this.sender.setFrameRate(order[(idx + 1) % order.length]);
+  }
+
   downloadReceivedFile(): void {
     const file = this.receiver.result();
     const manifest = this.receiver.manifest();
@@ -695,6 +813,8 @@ export class OpticalShare implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.modeTabChanges?.unsubscribe();
+    this.resizeObserver?.disconnect();
     if (this.copyFeedbackTimer !== null) {
       window.clearTimeout(this.copyFeedbackTimer);
     }
@@ -849,6 +969,6 @@ export class OpticalShare implements OnInit, OnDestroy {
   }
 }
 
-function isColorDensity(density: OpticalTransmissionDensity): density is OpticalColorDensity {
+export function isColorDensity(density: OpticalTransmissionDensity): density is OpticalColorDensity {
   return density === 'hyper' || density === 'mega' || density === 'max';
 }

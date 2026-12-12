@@ -1,6 +1,8 @@
-import { Component, ElementRef, NgZone, OnDestroy, ViewChild, computed, inject, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, NgZone, OnDestroy, QueryList, ViewChild, ViewChildren, computed, inject, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { generateReadablePassphrase } from '../optical-share/optical-helpers';
+import type { Subscription } from 'rxjs';
+import { measureActiveTabSlot } from '../shared/sliding-tab-indicator';
 import {
   ACOUSTIC_PROFILES,
   AcousticDemodulator,
@@ -16,10 +18,13 @@ import {
   templateUrl: './audio-drop.html',
   styleUrl: './audio-drop.scss',
 })
-export class AudioDrop implements OnDestroy {
+export class AudioDrop implements OnDestroy, AfterViewInit {
   @ViewChild('spectrumCanvas') private spectrumCanvas?: ElementRef<HTMLCanvasElement>;
+  @ViewChild('audioModeSwitcher') private audioModeSwitcher?: ElementRef<HTMLElement>;
+  @ViewChildren('audioModeTab') private audioModeTabs?: QueryList<ElementRef<HTMLElement>>;
 
   readonly role = signal<'send' | 'receive'>('send');
+  readonly audioModeIndicator = signal<{ left: number; width: number }>({ left: 0, width: 0 });
   readonly profileId = signal<AcousticProfileId>('audible');
   readonly messageText = signal('');
   readonly sending = signal(false);
@@ -48,6 +53,8 @@ export class AudioDrop implements OnDestroy {
   private rafId: number | null = null;
   private sendTimerId: number | null = null;
   private copyTimerId: number | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private audioTabChanges: Subscription | null | undefined = null;
 
   setRole(role: 'send' | 'receive'): void {
     if (this.role() === role) {
@@ -57,6 +64,19 @@ export class AudioDrop implements OnDestroy {
     this.stopListening();
     this.role.set(role);
     this.errorMessage.set('');
+    requestAnimationFrame(() => this.refreshAudioIndicator());
+  }
+
+  /** Measure the active tab so the sliding indicator tracks the real rendered size. */
+  refreshAudioIndicator(): void {
+    if (!this.audioModeSwitcher || !this.audioModeTabs) return;
+    const slot = measureActiveTabSlot(this.audioModeTabs, this.audioModeSwitcher, ['send', 'receive'].indexOf(this.role()));
+    if (slot) this.audioModeIndicator.set(slot);
+  }
+
+  private observeAudioTabs(): void {
+    this.audioTabChanges?.unsubscribe();
+    this.audioTabChanges = this.audioModeTabs?.changes.subscribe(() => this.refreshAudioIndicator());
   }
 
   setProfile(id: AcousticProfileId): void {
@@ -273,7 +293,18 @@ export class AudioDrop implements OnDestroy {
     window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 
+  ngAfterViewInit(): void {
+    this.refreshAudioIndicator();
+    this.observeAudioTabs();
+    this.resizeObserver = new ResizeObserver(() => this.refreshAudioIndicator());
+    if (this.audioModeSwitcher) {
+      this.resizeObserver.observe(this.audioModeSwitcher.nativeElement);
+    }
+  }
+
   ngOnDestroy(): void {
+    this.audioTabChanges?.unsubscribe();
+    this.resizeObserver?.disconnect();
     if (this.copyTimerId !== null) {
       window.clearTimeout(this.copyTimerId);
     }

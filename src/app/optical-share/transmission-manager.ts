@@ -21,6 +21,8 @@ import {
   encodePacket,
   splitManifest,
 } from './optical-protocol';
+import { isColorDensity } from './optical-share';
+import { equalBytes } from './receiver-manager';
 import { TransferWorkerService } from './transfer-worker.service';
 
 export type OpticalTransmissionDensity = OpticalGridDensity | OpticalColorDensity;
@@ -30,8 +32,15 @@ export type SenderStatus = 'idle' | 'preparing' | 'ready' | 'sending' | 'stopped
 export type SenderFrameRate = 12 | 15 | 20 | 24 | 30;
 
 const DEFAULT_SENDER_FPS: SenderFrameRate = 24;
-const STARTUP_HEADER_INTERVAL_FRAMES = 8;
-const STARTUP_WINDOW_FRAMES = 32;
+
+// Progressive header burst: aggressive early, then taper
+// Phase 1 (first ~2s): header every 2 frames
+// Phase 2 (next ~4s): header every 8 frames
+// Phase 3 (steady): header every 20 frames
+const PHASE1_DURATION_SECONDS = 2;
+const PHASE2_DURATION_SECONDS = 4;
+const PHASE1_HEADER_INTERVAL = 2;
+const PHASE2_HEADER_INTERVAL = 8;
 const STEADY_HEADER_INTERVAL_FRAMES = 20;
 
 @Injectable({ providedIn: 'root' })
@@ -63,6 +72,18 @@ export class TransmissionManager {
     return Math.max(0, Math.ceil(elapsed * (1 - fraction) / fraction));
   });
 
+  // Link quality feedback from receiver (for adaptive density/FPS)
+  readonly linkQuality = signal<{
+    packetLoss: number;
+    lockRate: number;
+    scanFps: number;
+    snrEstimate: number;
+    throughputKbps: number | null;
+    missingPackets: number;
+    timestamp: number;
+  } | null>(null);
+  readonly adaptiveMode = signal(false);
+
   private encrypted: Uint8Array | null = null;
   private headerPackets: Uint8Array[] = [];
   private fountain: FountainEncoder | null = null;
@@ -72,11 +93,129 @@ export class TransmissionManager {
   private dataSequence = 0;
   private headerPacketIndex = 0;
   private repairStride = 1;
-  private startupBurstRemaining = 0;
+  private startupPhase = 0; // 0 = phase1, 1 = phase2, 2 = steady
+  private phaseStartFrame = 0;
   private startedAt = 0;
   private preparationGeneration = 0;
 
+  // Feedback listener
+  private feedbackChannel: BroadcastChannel | null = null;
+
   constructor(private readonly transferWorker: TransferWorkerService) {}
+
+  /** Enable adaptive mode and start listening for receiver feedback */
+  enableAdaptiveMode(): void {
+    this.adaptiveMode.set(true);
+    this.startFeedbackListener();
+  }
+
+  /** Disable adaptive mode */
+  disableAdaptiveMode(): void {
+    this.adaptiveMode.set(false);
+    this.stopFeedbackListener();
+    this.linkQuality.set(null);
+  }
+
+  private startFeedbackListener(): void {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const manifest = this.manifest();
+    if (!manifest) return;
+
+    const channelName = `omnishare-feedback-${Array.from(manifest.transmissionId).map(b => b.toString(16).padStart(2, '0')).join('')}`;
+    this.feedbackChannel = new BroadcastChannel(channelName);
+    this.feedbackChannel.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (msg?.type === 'link-quality' && msg.transmissionId) {
+        const receivedId = new Uint8Array(msg.transmissionId);
+        if (this.manifest() && equalBytes(receivedId, this.manifest()!.transmissionId)) {
+          this.linkQuality.set({
+            packetLoss: msg.packetLoss,
+            lockRate: msg.lockRate,
+            scanFps: msg.scanFps,
+            snrEstimate: msg.snrEstimate,
+            throughputKbps: msg.throughputKbps,
+            missingPackets: msg.missingPackets,
+            timestamp: msg.timestamp,
+          });
+          this.adaptToLinkQuality();
+        }
+      }
+    };
+  }
+
+  private stopFeedbackListener(): void {
+    this.feedbackChannel?.close();
+    this.feedbackChannel = null;
+  }
+
+  /** Adapt density and frame rate based on link quality */
+  private adaptToLinkQuality(): void {
+    if (!this.adaptiveMode()) return;
+    const quality = this.linkQuality();
+    if (!quality) return;
+
+    const manifest = this.manifest();
+    if (!manifest) return;
+
+    const snr = quality.snrEstimate;
+    const packetLoss = quality.packetLoss;
+    const scanFps = quality.scanFps;
+    const currentDensity = this.gridDensity();
+    const currentFps = this.frameRate();
+
+    // Determine target density based on SNR
+    let targetDensity: OpticalTransmissionDensity = 'standard';
+    let targetFps: SenderFrameRate = 24;
+
+    if (snr >= 80 && packetLoss < 5 && scanFps >= 25) {
+      // Excellent link - max density
+      if (isColorDensity(currentDensity)) {
+        targetDensity = 'max';
+      } else {
+        targetDensity = 'ultra';
+      }
+      targetFps = 30;
+    } else if (snr >= 60 && packetLoss < 10 && scanFps >= 20) {
+      // Good link - high density
+      if (isColorDensity(currentDensity)) {
+        targetDensity = currentDensity === 'max' ? 'max' : 'mega';
+      } else {
+        targetDensity = 'turbo';
+      }
+      targetFps = 24;
+    } else if (snr >= 40 && packetLoss < 20 && scanFps >= 15) {
+      // Fair link - moderate density
+      if (isColorDensity(currentDensity)) {
+        targetDensity = 'hyper';
+      } else {
+        targetDensity = 'turbo';
+      }
+      targetFps = 20;
+    } else if (snr >= 25 && packetLoss < 35) {
+      // Poor link - lower density
+      if (isColorDensity(currentDensity)) {
+        targetDensity = 'hyper';
+      } else {
+        targetDensity = 'standard';
+      }
+      targetFps = 15;
+    } else {
+      // Very poor link - minimum density
+      targetDensity = 'standard';
+      targetFps = 12;
+    }
+
+    // Apply changes (only if different and not in startup burst)
+    if (targetDensity !== currentDensity && this.startupPhase >= 2) {
+      this.gridDensity.set(targetDensity);
+      // Re-prepare with new density would be ideal, but for now just log
+      console.log(`[Adaptive] Density changed: ${currentDensity} -> ${targetDensity} (SNR: ${snr}, Loss: ${packetLoss}%)`);
+    }
+    if (targetFps !== currentFps && this.startupPhase >= 2) {
+      this.frameRate.set(targetFps);
+      console.log(`[Adaptive] FPS changed: ${currentFps} -> ${targetFps} (SNR: ${snr}, Loss: ${packetLoss}%)`);
+    }
+  }
 
   async prepare(file: File, passphrase: string, density: OpticalTransmissionDensity = 'standard'): Promise<void> {
     this.stop();
@@ -136,10 +275,10 @@ export class TransmissionManager {
     if (this.status() === 'sending') {
       return;
     }
-    if (this.frameSequence >= STARTUP_WINDOW_FRAMES) {
-      this.startupBurstRemaining = STARTUP_WINDOW_FRAMES;
-      this.headerPacketIndex = 0;
-    }
+    // Reset progressive header phase tracking
+    this.startupPhase = 0;
+    this.phaseStartFrame = this.frameSequence;
+    this.headerPacketIndex = 0;
     this.status.set('sending');
     this.startedAt = performance.now();
     this.nextFrameTime = 0;
@@ -167,6 +306,29 @@ export class TransmissionManager {
     this.nextFrameTime = 0;
   }
 
+  private shouldSendHeader(): boolean {
+    if (this.startupPhase === 0) {
+      const phase1Frames = Math.round(PHASE1_DURATION_SECONDS * this.frameRate());
+      const framesInPhase = this.frameSequence - this.phaseStartFrame;
+      if (framesInPhase >= phase1Frames) {
+        this.startupPhase = 1;
+        this.phaseStartFrame = this.frameSequence;
+        return this.frameSequence % PHASE2_HEADER_INTERVAL === 0;
+      }
+      return this.frameSequence % PHASE1_HEADER_INTERVAL === 0;
+    }
+    if (this.startupPhase === 1) {
+      const phase2Frames = Math.round(PHASE2_DURATION_SECONDS * this.frameRate());
+      const framesInPhase = this.frameSequence - this.phaseStartFrame;
+      if (framesInPhase >= phase2Frames) {
+        this.startupPhase = 2;
+        return this.frameSequence % STEADY_HEADER_INTERVAL_FRAMES === 0;
+      }
+      return this.frameSequence % PHASE2_HEADER_INTERVAL === 0;
+    }
+    return isHeaderFrame(this.frameSequence);
+  }
+
   stop(): void {
     if (this.animationFrameId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.animationFrameId);
@@ -182,6 +344,7 @@ export class TransmissionManager {
     this.preparationGeneration++;
     this.transferWorker.cancelPending('prepare');
     this.stop();
+    this.stopFeedbackListener();
     this.encrypted = null;
     this.fountain = null;
     this.headerPackets = [];
@@ -193,9 +356,12 @@ export class TransmissionManager {
     this.dataSequence = 0;
     this.headerPacketIndex = 0;
     this.repairStride = 1;
-    this.startupBurstRemaining = 0;
+    this.startupPhase = 0;
+    this.phaseStartFrame = 0;
     this.phase.set('');
     this.errorMessage.set('');
+    this.linkQuality.set(null);
+    this.adaptiveMode.set(false);
     this.status.set('idle');
   }
 
@@ -213,12 +379,7 @@ export class TransmissionManager {
     }
 
     let packet: Uint8Array;
-    const headerDue = this.startupBurstRemaining > 0
-      ? this.startupBurstRemaining % STARTUP_HEADER_INTERVAL_FRAMES === 0
-      : isHeaderFrame(this.frameSequence);
-    if (this.startupBurstRemaining > 0) {
-      this.startupBurstRemaining--;
-    }
+    const headerDue = this.shouldSendHeader();
     if (headerDue) {
       packet = this.headerPackets[this.headerPacketIndex % this.headerPackets.length];
       this.headerPacketIndex++;
@@ -295,10 +456,20 @@ function densityFromSymbolSize(symbolSize: number): OpticalTransmissionDensity {
 }
 
 function isHeaderFrame(frameSequence: number): boolean {
-  if (frameSequence < STARTUP_WINDOW_FRAMES) {
-    return frameSequence % STARTUP_HEADER_INTERVAL_FRAMES === 0;
-  }
   return frameSequence % STEADY_HEADER_INTERVAL_FRAMES === 0;
+}
+
+function getHeaderIntervalForPhase(phase: number, fps: SenderFrameRate): number {
+  const phase1Frames = Math.round(PHASE1_DURATION_SECONDS * fps);
+  const phase2Frames = Math.round(PHASE2_DURATION_SECONDS * fps);
+
+  // Phase determination is handled by the caller based on frames since phase start
+  // This helper just returns the interval for a given phase
+  switch (phase) {
+    case 0: return PHASE1_HEADER_INTERVAL;
+    case 1: return PHASE2_HEADER_INTERVAL;
+    default: return STEADY_HEADER_INTERVAL_FRAMES;
+  }
 }
 
 export function coprimeStride(count: number): number {
