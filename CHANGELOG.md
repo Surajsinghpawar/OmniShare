@@ -2,7 +2,7 @@
 
 All notable changes to OmniShare are documented in this file.
 
-## [Unreleased]
+## [1.4.2] - 2026-12-13
 
 ### Improved
 - **Unified UI System**: Extracted the animated mode switcher, page shell/hero, drop zone, file list, pairing panels, TURN panel, code inputs, and error diagnostics into a single shared stylesheet (`src/styles.scss`) — all four share channels (Optical, P2P, Local Wi-Fi, Acoustic) now render identical controls and switchers instead of four divergent copies.

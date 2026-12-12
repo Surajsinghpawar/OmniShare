@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.1';
+export const APP_VERSION = '1.4.2';
 export const APP_BUILD_DATE = '2026-12-13';
 
 export type ChangelogCategory = 'Added' | 'Fixed' | 'Improved' | 'Tests';
@@ -16,6 +16,29 @@ export interface ChangelogEntry {
 }
 
 export const APP_CHANGELOG: ReadonlyArray<ChangelogEntry> = [
+  {
+    version: '1.4.2',
+    date: '2026-12-13',
+    summary: 'Unified UI system: one shared stylesheet for all share channels',
+    items: [
+      {
+        category: 'Improved',
+        text: 'Unified UI System: extracted the animated mode switcher, page shell/hero, drop zone, file list, pairing panels, TURN panel, code inputs, and error diagnostics into a single shared stylesheet — all four share channels (Optical, P2P, Local Wi-Fi, Acoustic) now render identical controls and switchers instead of four divergent copies.',
+      },
+      {
+        category: 'Improved',
+        text: 'Consistent Interactions: every share channel now gets the same hover states, sliding-tab animation, drop-zone feedback, and focus rings; added visible keyboard focus rings for all interactive controls.',
+      },
+      {
+        category: 'Improved',
+        text: 'Density Card Polish: upgraded the shared density cards to the richer icon+description layout (hover states, active icon fill) previously only in Optical Share.',
+      },
+      {
+        category: 'Improved',
+        text: 'CSS Deduplication: removed ~700 lines of duplicated component CSS (legacy unused switchers, byte-identical HUD/density/panel blocks, dead rules), shrinking optical-share.scss below the 8 kB component-style budget.',
+      },
+    ],
+  },
   {
     version: '1.4.1',
     date: '2026-12-13',
