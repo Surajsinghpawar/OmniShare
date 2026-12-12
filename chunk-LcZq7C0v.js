@@ -1,1 +1,0 @@
-import{x as S}from"./main-AXUWTFYO.js";var r=class e{pending=null;set(n){this.pending=n}consume(){let n=this.pending;return this.pending=null,n}static ɵfac=function(t){return new(t||e)};static ɵprov=S({token:e,factory:e.ɵfac,providedIn:`root`})};export{r as t};
