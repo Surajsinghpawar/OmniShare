@@ -6,6 +6,7 @@
     "start": "node server/dev.mjs",
     "start:ng": "ng serve",
     "build": "ng build",
+    "build-prod": "ng build --configuration production --base-href /OmniShare/",
     "deploy": "ng deploy --base-href=/OmniShare/",
     "relay": "node server/relay-server.mjs",
     "watch": "ng build --watch --configuration development",
