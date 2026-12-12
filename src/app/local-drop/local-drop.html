@@ -1,4 +1,4 @@
-<div class="lan-page">
+<div class="page-shell">
   <header class="hero">
     <div>
       <div class="eyebrow">
@@ -10,17 +10,17 @@
     </div>
 
     <div class="hero-bar">
-      <div class="lan-mode-switcher" #lanModeSwitcher role="tablist" aria-label="LAN drop direction">
+      <div class="mode-switcher" #lanModeSwitcher role="tablist" aria-label="LAN drop direction">
         <!-- Animated sliding indicator -->
-        <span class="lan-mode-indicator"
+        <span class="mode-indicator"
           [style.transform]="'translateX(' + lanModeIndicator().left + 'px)'"
           [style.width]="lanModeIndicator().width + 'px'"
           aria-hidden="true"></span>
 
-        <button type="button" role="tab" class="lan-mode-tab" #lanModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
+        <button type="button" role="tab" class="mode-tab" #lanModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
           <mat-icon>north_east</mat-icon> Broadcast
         </button>
-        <button type="button" role="tab" class="lan-mode-tab" #lanModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
+        <button type="button" role="tab" class="mode-tab" #lanModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
           <mat-icon>south_west</mat-icon> Receive
         </button>
       </div>

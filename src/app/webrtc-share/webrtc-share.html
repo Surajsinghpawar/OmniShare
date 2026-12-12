@@ -1,4 +1,4 @@
-<div class="rtc-page">
+<div class="page-shell">
   <header class="hero">
     <div>
       <div class="eyebrow">
@@ -10,17 +10,17 @@
     </div>
 
     <div class="hero-bar">
-      <div class="rtc-mode-switcher" #webrtcModeSwitcher role="tablist" aria-label="Transfer direction">
+      <div class="mode-switcher" #webrtcModeSwitcher role="tablist" aria-label="Transfer direction">
         <!-- Animated sliding indicator -->
-        <span class="rtc-mode-indicator"
+        <span class="mode-indicator"
           [style.transform]="'translateX(' + webrtcModeIndicator().left + 'px)'"
           [style.width]="webrtcModeIndicator().width + 'px'"
           aria-hidden="true"></span>
 
-        <button type="button" role="tab" class="rtc-mode-tab" #webrtcModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
+        <button type="button" role="tab" class="mode-tab" #webrtcModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
           <mat-icon>north_east</mat-icon> Send
         </button>
-        <button type="button" role="tab" class="rtc-mode-tab" #webrtcModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
+        <button type="button" role="tab" class="mode-tab" #webrtcModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
           <mat-icon>south_west</mat-icon> Receive
         </button>
       </div>
@@ -51,7 +51,7 @@
       <p class="turn-hint">Run <code>npm run relay</code> on your host (or deploy <code>server/relay-server.mjs</code> behind WSS/HTTPS). Point both devices to the same <code>ws://</code> or <code>wss://</code> endpoint:</p>
       <input type="text" class="mini-input" [value]="relayUrl()" (input)="updateRelayUrl($event)" placeholder="ws://localhost:8787/ws or wss://your-relay.example.com/ws" />
 
-      <div class="step-head" style="margin-top: 12px;">
+      <div class="step-head">
         <strong>Optional STUN / TURN (WebRTC ICE)</strong>
         <div class="btn-row">
           <button type="button" class="chip-btn" (click)="toggleStun()">

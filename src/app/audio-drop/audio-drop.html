@@ -1,4 +1,4 @@
-<div class="audio-page">
+<div class="page-shell">
   <header class="hero">
     <div>
       <div class="eyebrow">
@@ -9,17 +9,17 @@
       <p>Beam passwords, passphrases, links, or short snippets between nearby devices using sound waves with Reed-Solomon ECC.</p>
     </div>
 
-    <div class="audio-mode-switcher" #audioModeSwitcher role="tablist" aria-label="Acoustic transfer direction">
+    <div class="mode-switcher" #audioModeSwitcher role="tablist" aria-label="Acoustic transfer direction">
       <!-- Animated sliding indicator -->
-      <span class="audio-mode-indicator"
+      <span class="mode-indicator"
         [style.transform]="'translateX(' + audioModeIndicator().left + 'px)'"
         [style.width]="audioModeIndicator().width + 'px'"
         aria-hidden="true"></span>
 
-      <button type="button" role="tab" class="audio-mode-tab" #audioModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
+      <button type="button" role="tab" class="mode-tab" #audioModeTab [class.active]="role() === 'send'" (click)="setRole('send')">
         <mat-icon>volume_up</mat-icon> Transmit
       </button>
-      <button type="button" role="tab" class="audio-mode-tab" #audioModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
+      <button type="button" role="tab" class="mode-tab" #audioModeTab [class.active]="role() === 'receive'" (click)="setRole('receive')">
         <mat-icon>mic</mat-icon> Listen
       </button>
     </div>

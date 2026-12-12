@@ -2,6 +2,14 @@
 
 All notable changes to OmniShare are documented in this file.
 
+## [Unreleased]
+
+### Improved
+- **Unified UI System**: Extracted the animated mode switcher, page shell/hero, drop zone, file list, pairing panels, TURN panel, code inputs, and error diagnostics into a single shared stylesheet (`src/styles.scss`) — all four share channels (Optical, P2P, Local Wi-Fi, Acoustic) now render identical controls and switchers instead of four divergent copies.
+- **Consistent Interactions**: Every share channel now gets the same hover states, sliding-tab animation, drop-zone feedback, and focus rings; added visible keyboard focus rings for all interactive controls.
+- **Density Card Polish**: Upgraded the shared density cards to the richer icon+description layout (hover states, active icon fill) previously only in Optical Share.
+- **CSS Deduplication**: Removed ~700 lines of duplicated component CSS (legacy unused switchers, byte-identical HUD/density/panel blocks, dead `.fullscreen-fps`/`.fallback-link` rules), shrinking `optical-share.scss` below the 8 kB component-style budget.
+
 ## [1.4.1] - 2026-12-13
 
 ### Added
