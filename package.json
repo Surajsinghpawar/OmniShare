@@ -10,7 +10,8 @@
     "deploy": "ng deploy --base-href=/OmniShare/",
     "relay": "node server/relay-server.mjs",
     "watch": "ng build --watch --configuration development",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:wasm": "cd rust/optical-core && wasm-pack build --target web --out-dir ../../src/app/optical-share/wasm --release"
   },
   "private": true,
   "packageManager": "npm@11.17.0",
@@ -36,6 +37,7 @@
     "jsdom": "^28.0.0",
     "prettier": "^3.8.1",
     "typescript": "~6.0.2",
-    "vitest": "^4.0.8"
+    "vitest": "^4.0.8",
+    "wasm-pack": "^1.4.0"
   }
 }
