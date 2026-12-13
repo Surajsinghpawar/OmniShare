@@ -1,0 +1,9 @@
+[package]
+# No special config needed - defaults work for web target
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+debug = false
+codegen-units = 1
+panic = "abort"

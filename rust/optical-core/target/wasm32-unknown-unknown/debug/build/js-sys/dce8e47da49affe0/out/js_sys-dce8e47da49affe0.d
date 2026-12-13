@@ -1,0 +1,9 @@
+F:\Project\Angular\OmniShare\rust\optical-core\target\wasm32-unknown-unknown\debug\build\js-sys/dce8e47da49affe0\out\js_sys-dce8e47da49affe0.d: C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\lib.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\mod.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\jspi.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\queue.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\task\singlethread.rs
+
+F:\Project\Angular\OmniShare\rust\optical-core\target\wasm32-unknown-unknown\debug\build\js-sys/dce8e47da49affe0\out\libjs_sys-dce8e47da49affe0.rmeta: C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\lib.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\mod.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\jspi.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\queue.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\task\singlethread.rs
+
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\lib.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\mod.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\jspi.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\queue.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\js-sys-0.3.107\src\futures\task\singlethread.rs:

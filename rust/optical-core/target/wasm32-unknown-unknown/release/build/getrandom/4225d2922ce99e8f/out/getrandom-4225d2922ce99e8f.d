@@ -1,0 +1,10 @@
+F:\Project\Angular\OmniShare\rust\optical-core\target\wasm32-unknown-unknown\release\build\getrandom/4225d2922ce99e8f\out\getrandom-4225d2922ce99e8f.d: C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\lib.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\error.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\util.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\js.rs
+
+F:\Project\Angular\OmniShare\rust\optical-core\target\wasm32-unknown-unknown\release\build\getrandom/4225d2922ce99e8f\out\libgetrandom-4225d2922ce99e8f.rlib: C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\lib.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\error.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\util.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\js.rs
+
+F:\Project\Angular\OmniShare\rust\optical-core\target\wasm32-unknown-unknown\release\build\getrandom/4225d2922ce99e8f\out\libgetrandom-4225d2922ce99e8f.rmeta: C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\lib.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\error.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\util.rs C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\js.rs
+
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\lib.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\error.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\util.rs:
+C:\Users\suraj\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\getrandom-0.2.17\src\js.rs:
